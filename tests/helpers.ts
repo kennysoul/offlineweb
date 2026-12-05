@@ -41,6 +41,21 @@ export async function ensureSchema(db: D1Database): Promise<void> {
         updated_at INTEGER NOT NULL DEFAULT (unixepoch())
       )
     `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS api_users (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        path_id TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        token_hash TEXT,
+        token_enc TEXT,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+        updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+      )
+    `),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_api_users_token_hash ON api_users(token_hash)`
+    ),
   ]);
 }
 
