@@ -15,6 +15,12 @@ import {
   isPauthConfigured,
 } from "../lib/system-state";
 import { requireAdmin, type AdminVariables } from "../middleware/admin-session";
+import {
+  beginPauthLogin,
+  clearPauthConfig,
+  exchangePauthCode,
+  savePauthConfig,
+} from "../services/pauth";
 
 const adminAuth = new Hono<{ Bindings: Env; Variables: AdminVariables }>();
 
@@ -115,5 +121,82 @@ adminAuth.post(
     return c.json({ ok: true, enabled: body.enabled });
   }
 );
+
+adminAuth.put("/admin/api/security/pauth", requireAdmin, async (c) => {
+  let body: {
+    issuer?: string;
+    clientId?: string;
+    clientSecret?: string;
+    redirectUri?: string;
+  };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "invalid_json" }, 400);
+  }
+
+  const issuer = body.issuer?.trim() ?? "";
+  const clientId = body.clientId?.trim() ?? "";
+  const clientSecret = body.clientSecret ?? "";
+  const redirectUri = body.redirectUri?.trim() ?? "";
+  if (!issuer || !clientId || !clientSecret || !redirectUri) {
+    return c.json({ error: "issuer_client_redirect_required" }, 400);
+  }
+
+  try {
+    await savePauthConfig(c.env, {
+      issuer,
+      clientId,
+      clientSecret,
+      redirectUri,
+    });
+  } catch {
+    return c.json({ error: "incomplete_pauth_config" }, 400);
+  }
+  return c.json({ ok: true });
+});
+
+adminAuth.delete("/admin/api/security/pauth", requireAdmin, async (c) => {
+  const result = await clearPauthConfig(c.env.DB);
+  if (result === "cannot_remove_last_login_method") {
+    return c.json({ error: "cannot_remove_last_login_method" }, 400);
+  }
+  if (result === "not_configured") {
+    return c.json({ error: "pauth_not_configured" }, 400);
+  }
+  return c.json({ ok: true });
+});
+
+adminAuth.get("/admin/api/login/pauth/start", async (c) => {
+  const result = await beginPauthLogin(c.env);
+  if (!result.ok) {
+    return c.json({ error: result.error }, 400);
+  }
+  return c.redirect(result.url, 302);
+});
+
+adminAuth.get("/auth/callback", async (c) => {
+  const code = c.req.query("code") ?? "";
+  const state = c.req.query("state") ?? "";
+  if (!code || !state) {
+    return c.json({ error: "code_and_state_required" }, 400);
+  }
+
+  const exchanged = await exchangePauthCode(c.env, code, state);
+  if (!exchanged.ok) {
+    return c.json({ error: exchanged.error }, 400);
+  }
+
+  const admin = await c.env.DB.prepare(
+    "SELECT id FROM admins ORDER BY created_at ASC LIMIT 1"
+  ).first<{ id: string }>();
+  if (!admin) {
+    return c.json({ error: "admin_not_found" }, 500);
+  }
+
+  const sessionId = await createAdminSession(c.env, admin.id);
+  setCookie(c, ADMIN_SESSION_COOKIE, sessionId, sessionCookieOptions());
+  return c.redirect("/", 302);
+});
 
 export default adminAuth;

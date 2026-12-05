@@ -360,3 +360,239 @@ describe("auth rules: Passkey guards", () => {
     expect(res.status).toBe(401);
   });
 });
+
+describe("auth rules: pauth OIDC", () => {
+  beforeAll(async () => {
+    await ensureSchema(env.DB);
+  });
+
+  async function sessionCookie(e: Env): Promise<string> {
+    const loginRes = await loginPassword(e, "admin", "correct-password-123");
+    const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+    if (!cookieVal) throw new Error("missing session cookie");
+    return cookieVal;
+  }
+
+  async function putPauth(
+    e: Env,
+    cookie: string,
+    body: {
+      issuer: string;
+      clientId: string;
+      clientSecret: string;
+      redirectUri: string;
+    }
+  ) {
+    return app.request(
+      "/admin/api/security/pauth",
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `admin_session=${cookie}`,
+        },
+        body: JSON.stringify(body),
+      },
+      e
+    );
+  }
+
+  it("GET /admin/api/login/pauth/start without config → 400", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "correct-password-123");
+
+    const res = await app.request("/admin/api/login/pauth/start", {}, e);
+    expect(res.status).toBe(400);
+    const err = (await res.json()) as { error: string };
+    expect(err.error).toBe("pauth_not_configured");
+  });
+
+  it("after PUT pauth config, pauthConfigured and password can be disabled", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "correct-password-123");
+    const cookie = await sessionCookie(e);
+
+    const putRes = await putPauth(e, cookie, {
+      issuer: "https://auth.example.com",
+      clientId: "offlineweb",
+      clientSecret: "sec_test_secret",
+      redirectUri: "https://offline.example.com/auth/callback",
+    });
+    expect(putRes.status).toBe(200);
+
+    const stateRes = await app.request("/api/system/state", {}, e);
+    const state = (await stateRes.json()) as { pauthConfigured: boolean };
+    expect(state.pauthConfigured).toBe(true);
+
+    const disableRes = await app.request(
+      "/admin/api/security/password-login",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `admin_session=${cookie}`,
+        },
+        body: JSON.stringify({ enabled: false }),
+      },
+      e
+    );
+    expect(disableRes.status).toBe(200);
+  });
+
+  it("start redirects to pauth authorize when configured", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "correct-password-123");
+    const cookie = await sessionCookie(e);
+    await putPauth(e, cookie, {
+      issuer: "https://auth.example.com",
+      clientId: "offlineweb",
+      clientSecret: "sec_test_secret",
+      redirectUri: "https://offline.example.com/auth/callback",
+    });
+
+    const res = await app.request("/admin/api/login/pauth/start", {}, e);
+    expect(res.status).toBe(302);
+    const location = res.headers.get("Location");
+    expect(location).toBeTruthy();
+    const url = new URL(location!);
+    expect(url.origin).toBe("https://auth.example.com");
+    expect(url.pathname).toBe("/api/l2/authorize");
+    expect(url.searchParams.get("client_id")).toBe("offlineweb");
+    expect(url.searchParams.get("redirect_uri")).toBe(
+      "https://offline.example.com/auth/callback"
+    );
+    expect(url.searchParams.get("response_type")).toBe("code");
+    expect(url.searchParams.get("scope")).toBe("openid");
+    expect(url.searchParams.get("state")).toBeTruthy();
+  });
+
+  it("callback with mock token endpoint creates local session", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "correct-password-123");
+    const cookie = await sessionCookie(e);
+    await putPauth(e, cookie, {
+      issuer: "https://auth.example.com",
+      clientId: "offlineweb",
+      clientSecret: "sec_test_secret",
+      redirectUri: "https://offline.example.com/auth/callback",
+    });
+
+    const startRes = await app.request("/admin/api/login/pauth/start", {}, e);
+    const authorizeUrl = new URL(startRes.headers.get("Location")!);
+    const state = authorizeUrl.searchParams.get("state")!;
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://auth.example.com/api/l2/token") {
+        expect(init?.method).toBe("POST");
+        const body = String(init?.body ?? "");
+        expect(body).toContain("grant_type=authorization_code");
+        expect(body).toContain("code=test-auth-code");
+        expect(body).toContain("client_id=offlineweb");
+        expect(body).toContain("client_secret=sec_test_secret");
+        return new Response(
+          JSON.stringify({
+            access_token: "atok",
+            token_type: "Bearer",
+            expires_in: 300,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      const cbRes = await app.request(
+        `/auth/callback?code=test-auth-code&state=${encodeURIComponent(state)}`,
+        {},
+        e
+      );
+      expect(cbRes.status).toBe(302);
+      const sessionVal = parseSetCookie(cbRes.headers.get("Set-Cookie"));
+      expect(sessionVal).toBeTruthy();
+
+      // Session works for an admin-only endpoint
+      const probe = await app.request(
+        "/admin/api/security/password-login",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Cookie: `admin_session=${sessionVal}`,
+          },
+          body: JSON.stringify({ enabled: true }),
+        },
+        e
+      );
+      expect(probe.status).toBe(200);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("DELETE pauth while password disabled and no Passkey → 400", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "correct-password-123");
+    const cookie = await sessionCookie(e);
+    await putPauth(e, cookie, {
+      issuer: "https://auth.example.com",
+      clientId: "offlineweb",
+      clientSecret: "sec_test_secret",
+      redirectUri: "https://offline.example.com/auth/callback",
+    });
+
+    const disableRes = await app.request(
+      "/admin/api/security/password-login",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `admin_session=${cookie}`,
+        },
+        body: JSON.stringify({ enabled: false }),
+      },
+      e
+    );
+    expect(disableRes.status).toBe(200);
+
+    const delRes = await app.request(
+      "/admin/api/security/pauth",
+      {
+        method: "DELETE",
+        headers: { Cookie: `admin_session=${cookie}` },
+      },
+      e
+    );
+    expect(delRes.status).toBe(400);
+    const err = (await delRes.json()) as { error: string };
+    expect(err.error).toBe("cannot_remove_last_login_method");
+  });
+
+  it("DELETE pauth allowed when password login still enabled", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "correct-password-123");
+    const cookie = await sessionCookie(e);
+    await putPauth(e, cookie, {
+      issuer: "https://auth.example.com",
+      clientId: "offlineweb",
+      clientSecret: "sec_test_secret",
+      redirectUri: "https://offline.example.com/auth/callback",
+    });
+
+    const delRes = await app.request(
+      "/admin/api/security/pauth",
+      {
+        method: "DELETE",
+        headers: { Cookie: `admin_session=${cookie}` },
+      },
+      e
+    );
+    expect(delRes.status).toBe(200);
+
+    const stateRes = await app.request("/api/system/state", {}, e);
+    const state = (await stateRes.json()) as { pauthConfigured: boolean };
+    expect(state.pauthConfigured).toBe(false);
+  });
+});
