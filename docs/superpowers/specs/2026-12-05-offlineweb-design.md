@@ -1,276 +1,214 @@
-# offlineweb Design Spec
+# offlineweb 设计说明
 
-**Date:** 2026-12-05  
-**Status:** Draft for review  
-**Repo:** public-ready (no personal domains, emails, or account IDs in committed files)
+**日期：** 2026-12-05  
+**状态：** 待审阅  
+**仓库要求：** 可公开；提交内容不含真实域名、邮箱、账号 ID、Cookie、密钥
 
-## 1. Purpose
+## 1. 目标
 
-`offlineweb` is a self-hosted web service that submits magnet / ed2k / torrent links to **115 offline download**, with:
+自托管的 **115 离线下载** 服务：管理员用网页管 Cookie / 用户 / 任务；普通用户只用 API Token（如 Tampermonkey）提交磁力 / 电驴 / 种子。
 
-- An **admin web UI** protected by **pauth** (Passkey / OAuth IdP already deployed on Cloudflare Workers)
-- A **machine API** for Tampermonkey (and other clients), authenticated by **API tokens**
-- Support for **multiple API users**, each bound to one 115 directory CID
+| 项 | 决定 |
+|----|------|
+| 主部署 | Cloudflare Workers |
+| 可选部署 | 同构跑在 VPS（Docker + Caddy） |
+| 脚本仓库 | 不在本项目（另开 Tampermonkey） |
+| 文档域名 | 一律 `example.com`；真实值仅部署时填写 |
 
-Primary deploy target: **Cloudflare Workers**. Optional: same app on a VPS behind Caddy (isomorphic).
+## 2. 范围
 
-Tampermonkey scripts are **out of scope** for this repo (developed separately against the API).
+### 要做
 
-## 2. Goals and non-goals
+- 管理员：115 Cookie（粘贴 / 扫码）、API 用户与 Token、离线任务、手动提交
+- 普通用户：仅 Bearer API；强制落到管理员分配的目录 CID
+- 全站共用一套 115 Cookie；用户之间只区分保存目录
+- 管理员登录：初始化用户名+密码；可再绑定 Passkey、pauth；密码登录可开关
 
-### Goals
+### 不做（v1）
 
-- Admin can manage 115 cookies (paste text or QR login), same capability as the `115 plus` browser extension
-- Admin can create API users, assign path CIDs, generate / rotate / disable tokens, and **re-display token plaintext**
-- API users submit downloads without browser login; save path is forced from their assigned CID
-- One shared 115 account (cookies) for the whole deployment; users only differ by destination CID
-- Repository and docs use `example.com` placeholders; real values only at deploy time
+- 每用户独立 115 账号
+- 普通用户访问任何网页或管理接口
+- 普通用户查/删/重试离线任务（避免看见全盘任务）
+- 开放注册
 
-### Non-goals (v1)
+## 3. 架构
 
-- Per-user 115 accounts
-- API users browsing or managing the web UI
-- API users listing / deleting / retrying offline tasks (admin-only; avoids cross-user task visibility)
-- Shipping Tampermonkey scripts in this repo
-- Open self-registration
-
-## 3. Architecture
-
-### 3.1 Preferred: Workers-native (mode A)
+### 3.1 主路径（Workers）
 
 ```text
-Browser  --pauth L2 OIDC-->  auth.example.com
-Browser  --session cookie--> offline.example.com (admin UI + admin APIs)
-Tampermonkey --Bearer token--> offline.example.com /api/v1/*
-Worker  --Cookie + 115Browser UA--> 115.com lixian APIs
+管理员浏览器 ──密码 / Passkey / pauth──► offline.example.com（本站 session）
+Tampermonkey ──Bearer Token──────────► offline.example.com /api/v1/*
+Worker ──────Cookie + 115Browser UA──► 115.com 离线接口
+（可选）pauth L2 ◄── OIDC ── offline.example.com
 ```
 
-- **Admin identity:** any user who completes pauth L2 login against this app’s OAuth client is an **admin**. No separate admin allowlist in offlineweb.
-- **API users:** local rows in D1 only. They never use pauth and have **no web UI**.
-- **`/api/v1/*` skips pauth:** middleware accepts only Bearer API tokens (application-level bypass of interactive auth).
+- **管理员身份**在本站维护（见 §4），不是「凡能进 pauth 的都是管理员」。
+- **`/api/v1/*`** 只认 API Token，不走管理员登录（应用内跳过交互式鉴权）。
+- 可选对接已有 **pauth**（`auth.example.com`）作第三种管理员登录方式。
 
-### 3.2 Optional: VPS + Caddy (mode B)
+### 3.2 可选 VPS（同构）
 
-Same application binary/logic. Caddy:
+同一套应用。若前面还有网关做 forward_auth，需将 `/api*` 放行，由本应用校验 Token；管理员 UI 鉴权仍以本站为准（密码 / Passkey / pauth），避免与网关双重登录冲突。文档只给 Caddy 示例片段，不写真实主机名。
 
-1. `handle /api*` → reverse_proxy without `forward_auth` (token auth inside the app)
-2. All other routes → `forward_auth` to `https://auth.example.com/api/verify` (pauth L1)
+### 3.3 技术选型
 
-Mode B is optional packaging; mode A is the default documented deploy path.
-
-### 3.3 Stack
-
-| Layer | Choice |
-|-------|--------|
-| Runtime | Cloudflare Workers (`nodejs_compat` as needed) |
+| 层 | 选型 |
+|----|------|
+| 运行时 | Cloudflare Workers（按需 `nodejs_compat`） |
 | HTTP | Hono |
-| DB | D1 |
-| Secrets | Workers Secrets (`SESSION_SECRET`, `TOKEN_ENC_KEY`, OAuth client secret, etc.) |
-| Frontend | Small admin SPA or server-rendered pages under Workers Assets |
-| Optional B | Node adapter + Docker + Caddy snippet in docs |
+| 存储 | D1 |
+| 密钥 | Workers Secrets |
+| 前端 | 管理端 SPA 或 Assets 静态页 |
+| 可选 B | Node 适配 + Docker |
 
-## 4. Auth model
+## 4. 管理员鉴权
 
-### 4.1 Admin (web)
+### 4.1 初始化（强制密码）
 
-1. Unauthenticated visit to UI → redirect to pauth L2 authorize (`auth.example.com`)
-2. Code exchange → create **local admin session** cookie on `offline.example.com`
-3. pauth access tokens are short-lived; do **not** use them as long-lived app credentials
-4. Logout clears local session
+首次部署进入 **Setup**：
 
-Any successful L2 login for this client = admin. Restrict who can use the app by controlling who exists / is active in pauth and who is allowed on the OAuth client—not via a second allowlist in offlineweb.
+1. 创建唯一（或首个）管理员：`username` + `password`
+2. 密码用强哈希存储（如 PBKDF2 / scrypt，Workers Web Crypto 可行方案）
+3. 完成后系统状态 `NEEDS_SETUP → ACTIVE`
+4. Setup 完成前，除 setup 接口外均不可用
 
-### 4.2 API users (token only)
+便于无 pauth、无 Passkey 设备时先把服务拉起来。
 
-- Created only by an admin in the UI
-- Authenticate solely with `Authorization: Bearer <token>`
-- No HTML routes; requests to `/` or admin paths with only a token still get no UI session
-- Disabled users → `401`
+### 4.2 登录方式（可并存）
 
-### 4.3 Token storage and display
+| 方式 | 说明 |
+|------|------|
+| **用户名 + 密码** | 默认启用；Setup 后立即可用 |
+| **Passkey** | 本站 WebAuthn（RP = `offline.example.com`）；管理员登录后在「安全设置」里注册 |
+| **pauth** | 可选 OIDC/L2：跳转 `auth.example.com`，回调后建立**本站 session**；pauth 短时 access token 不作长期凭证 |
 
-- Admin can generate, rotate, disable tokens
-- Admin can **view plaintext again** after generation → store ciphertext in D1 (AES-GCM with `TOKEN_ENC_KEY`), not hash-only
-- Verify requests by decrypting or by storing a lookup hash **in addition** to ciphertext; preferred: store `token_hash` (SHA-256) for lookup + `token_enc` for reveal
+登录页按当前开关展示可用方式。成功后一律签发 **本站 session cookie**。
 
-## 5. 115 cookie management
+### 4.3 密码登录开关
 
-Aligned with `115 plus` UX; storage differs (server-side).
+- 在至少绑定 **一种** 非密码方式（Passkey 或 pauth）之后，管理员可在设置中 **启用 / 禁用密码登录**。
+- **禁止**在「仅剩密码」时关闭密码登录（否则锁死）。
+- 禁用密码后：登录页不显示密码表单；已有密码哈希可保留，便于日后重新开启。
+- 修改密码、解绑 Passkey、断开 pauth 时做同样的「至少保留一种可用登录方式」校验。
 
-### 5.1 Ingest
+### 4.4 与旧结论的差异
 
-1. **Paste cookie text** — accept `k=v; …`, `Cookie:` header lines, JSON array / name-value objects; extract at least `UID`, `CID`, `SEID` (optional `KID`)
-2. **QR login** — same flow as the extension:
-   - `GET https://qrcodeapi.115.com/api/1.0/{appType}/1.0/token/`
-   - QR image + poll `get/status`
-   - `POST https://passportapi.115.com/app/1.0/{appType}/1.0/login/qrcode/` → cookies
+不再采用「能登录 pauth 的用户自动全是管理员」。  
+管理员账号在 offlineweb 内创建；pauth 只是可选登录通道（需在本站完成绑定 / 配置 client）。
 
-### 5.2 Persistence and use
+## 5. API 用户（普通用户）
 
-- Encrypt cookie blob at rest (AES-GCM, Workers secret)
-- Outbound calls set:
-  - `Cookie: UID=…; CID=…; SEID=…; KID=…`
-  - `User-Agent: Mozilla/5.0 115Browser/35.6.0.3`
-- Validate with `GET https://115.com/?ct=offline&ac=space` (`state === true`); also obtain `sign`
+- 仅管理员在网页创建；**不能**登录任何页面
+- 只认 `Authorization: Bearer <token>`
+- 每用户恰好一个 `path_id`（115 目录 CID）；多用户可共享同一 CID
+- 提交任务时忽略客户端传入的路径，始终用绑定的 `path_id`
+- Token：管理员生成 / 轮换 / 禁用，且支持**再次明文查看**  
+  - 存 `token_hash`（查找校验）+ `token_enc`（AES-GCM 回显）
+- 禁用用户 → `401`
 
-### 5.3 Captcha
+## 6. 115 Cookie
 
-On errno `911` / `990` (or verification messages), return `verify_url` to the admin UI / API caller. Completing captcha requires a browser; API users get a clear error asking an admin to verify.
+体验对齐 `115 plus`，改为服务端代持。
 
-## 6. Offline download behavior
+### 录入
 
-Port the extension’s core sequence:
+1. **粘贴文本**：`k=v`、`Cookie:` 头、JSON 数组 / name-value；至少 `UID`/`CID`/`SEID`（可选 `KID`）
+2. **扫码**：`qrcodeapi` 取码 → 轮询 → `passportapi` 换 Cookie（默认 appType 如 `alipaymini`）
 
-1. Resolve numeric `uid` from `UID` cookie (substring before `_`)
-2. `GET /?ct=offline&ac=space` → `sign`
-3. Torrents: server-side bencode → SHA-1 infohash → magnet (no torrent upload to 115)
-4. `POST https://115.com/web/lixian/?ct=lixian&ac=add_task_url`  
-   Body: `url`, `uid`, `sign`, and path fields
+### 存储与请求
 
-### Path rules
+- Cookie 整包 AES-GCM 加密入 D1
+- 出站：`Cookie` + `User-Agent: Mozilla/5.0 115Browser/35.6.0.3`
+- 校验 / 取签：`GET https://115.com/?ct=offline&ac=space`（`state === true`）
 
-| Caller | Path behavior |
-|--------|----------------|
-| API user | Always `wp_path_id=<user.path_id>`; ignore client-supplied path |
-| Admin (UI) | May use default `/云下载`, path mode (`/` + `savepath`), or explicit CID |
+### 验证码
 
-Constraints:
+`errno` 911/990 等返回 `verify_url`；需管理员浏览器完成。API 调用方收到明确错误，提示找管理员过验证。
 
-- Each API user has **exactly one** `path_id` (115 directory CID)
-- The same `path_id` **may** be assigned to multiple users
-- Only admins set or change `path_id`
+## 7. 离线下载
 
-Throttle bulk submits (~1.5s+) where the UI/API batches links, to reduce captcha triggers.
+与扩展相同的核心链路（本仓库干净重写，不 vendoring 扩展代码）：
 
-Admin-only task ops (list / delete / retry / clear) use the same lixian endpoints as `115 plus`.
+1. 从 `UID` 解析数字 `uid`（`_` 前段）
+2. `ac=space` 取 `sign`
+3. 种子：Worker 内 bencode → SHA-1 → magnet（**不**向 115 上传 `.torrent`）
+4. `POST https://115.com/web/lixian/?ct=lixian&ac=add_task_url`（`url`/`uid`/`sign`/路径字段）
 
-## 7. Multi-user data model
+| 调用方 | 路径 |
+|--------|------|
+| API 用户 | 固定 `wp_path_id=<path_id>` |
+| 管理员 UI | 可用默认云下载、`/` 路径模式或 CID |
 
-### 7.1 Relationships
+批量提交建议间隔 ≥1.5s，降低验证码触发。  
+管理员可另调：`task_lists` / `task_del` / `task_retry` / `task_clear`。
+
+## 8. 数据模型（D1 示意）
 
 ```text
-[Admin via pauth] 1..* sessions
-[Deployment] 1 shared 115 cookie set
-[api_users] N — path_id → 115 CID (many users may share one CID; one user has one CID)
+admins          管理员（用户名、密码哈希、密码登录是否允许等）
+admin_passkeys  WebAuthn 凭证
+admin_sessions  本站会话
+settings        115 Cookie 密文、pauth client 配置、功能开关等
+api_users       name, path_id, enabled, token_hash, token_enc
+audit_logs      建议 v1：改 Cookie、建用户、转 Token、关键登录等
 ```
 
-### 7.2 Tables (D1)
+`settings` 示例开关：`password_login_enabled`、`pauth_enabled`、加密 Cookie blob。
 
-**`settings`**
+## 9. 对外 API
 
-- Key/value or single-row config: encrypted 115 cookies, OAuth client id (secret in Workers Secrets), app origin metadata
+基址：`https://offline.example.com/api/v1`  
+鉴权：`Authorization: Bearer <token>`
 
-**`api_users`**
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| `GET` | `/api/v1/me` | `{ name, path_id, enabled }`（不含 token） |
+| `POST` | `/api/v1/tasks` | `{ "url": "magnet:…\|ed2k://…" }` |
+| `POST` | `/api/v1/tasks/torrent` | multipart `file`（`.torrent`） |
 
-| Column | Notes |
-|--------|--------|
-| `id` | Primary key |
-| `name` | Display name |
-| `path_id` | 115 CID (required) |
-| `enabled` | Boolean |
-| `token_hash` | SHA-256 for Bearer lookup |
-| `token_enc` | AES-GCM ciphertext for admin reveal |
-| `created_at` / `updated_at` | Timestamps |
+常见响应：`200` 成功；`401` Token 无效/禁用；`422` 需验证码（含 `verify_url`）；`503` Cookie 未配置或失效。
 
-**`admin_sessions`**
+管理员用的 JSON（Cookie session）另路由实现：Cookie 管理、用户 CRUD、Token 回显、任务列表、手动提交等；不得对 API 用户开放。
 
-- Session id, pauth subject / name snapshot, expiry
+## 10. 管理端页面
 
-**`audit_logs`** (v1 recommended)
+均需本站管理员 session：
 
-- Admin actions: cookie update, user create, token rotate, task submit (optional for API submits)
+1. Setup / 登录 / 登出（按开关显示密码、Passkey、pauth）
+2. 安全设置：改密、注册/删除 Passkey、配置/绑定 pauth、开关密码登录
+3. 115 Cookie：粘贴、扫码、校验、清除
+4. API 用户：创建、`path_id`、启停、生成/轮换/禁用 Token、明文展示
+5. 提交：链接或种子（管理员可覆盖路径）
+6. 任务：列表、配额、重试、删除、清空
+7. 帮助：API 说明与 `example.com` 示例 curl
 
-## 8. HTTP API
+## 11. 公开仓库与部署
 
-Base: `/api/v1`  
-Auth: `Authorization: Bearer <token>`  
-Docs in repo use `https://offline.example.com`.
+**提交禁令：** 真实域名、邮箱、CF 账号/资源 UUID、密钥、Cookie、Token。
 
-| Method | Path | Description |
-|--------|------|-------------|
-| `GET` | `/api/v1/me` | `{ name, path_id, enabled }` (never returns token) |
-| `POST` | `/api/v1/tasks` | JSON `{ "url": "magnet:…\|ed2k://…" }` → add offline task |
-| `POST` | `/api/v1/tasks/torrent` | multipart field `file` (`.torrent`) → convert → add |
+**做法：** `wrangler.jsonc` 占位；真实配置进 gitignore 的 `wrangler.local.jsonc` / `.dev.vars`；说明一律 `offline.example.com` / `auth.example.com`。
 
-### Responses
+**Workers 部署顺序（摘要）：** 建 D1 → 配 Secrets → 部署并绑域名 → 打开站点完成 Setup（用户名密码）→ 配 115 Cookie →（可选）Passkey / pauth → 建 API 用户。
 
-- `200` — `{ "ok": true, ... }`
-- `401` — missing / invalid / disabled token
-- `422` — captcha required `{ "ok": false, "errno": 911, "verify_url": "…" }`
-- `503` — 115 cookies missing or invalid
+## 12. 安全要点
 
-Admin browser JSON routes (session cookie, not under the public token contract) support cookie management, user CRUD, token reveal, task list, and admin submit. Exact paths are implementation details but must not grant API users any HTML or admin JSON access.
+- 115 Cookie、可回显 Token 静态加密
+- 生产仅 HTTPS；管理员写操作防 CSRF
+- 关闭密码前校验仍有其它登录方式
+- `/api/v1` 可写共享 115 账号，Token 按密码级保管
+- 不自动化破解 115 验证码
 
-## 9. Admin web UI
+## 13. 验收标准
 
-Pages (all behind pauth L2 session):
+- Setup 后可用用户名密码登录；绑定 Passkey 或 pauth 后可关闭密码登录，且无法在无备用方式时关闭
+- 管理员可贴 Cookie / 扫码并校验
+- 可建两名 API 用户共享同一 CID、另一用户不同 CID；Token 可回显
+- Bearer 可提交 magnet 与种子；路径恒为用户 `path_id`
+- API 用户无法访问管理 HTML/管理 JSON
+- 公开克隆无个人信息；文档仅 `example.com`
 
-1. Login / logout (via pauth)
-2. 115 cookies: paste, QR, verify, clear
-3. API users: create, set `path_id`, enable/disable, generate/rotate/disable token, **show plaintext**
-4. Submit: paste links or upload torrent (admin path override allowed)
-5. Tasks: list, quota, retry, delete, clear finished/failed
-6. Help: origin, curl examples with `example.com`
+## 14. 明确延期
 
-API users hitting any UI route remain unauthenticated for session purposes (no login form for them).
-
-## 10. Privacy and public GitHub
-
-Committed tree must not contain:
-
-- Real domains (`example.com`, `example.com`, etc.), emails, Cloudflare account IDs, D1/KV UUIDs, client secrets, cookies, or tokens
-
-Use:
-
-- `wrangler.jsonc` placeholder template (`offline.example.com`, nil UUIDs)
-- gitignored `wrangler.local.jsonc` / `.dev.vars` for real deploy
-- README / docs: `auth.example.com`, `offline.example.com`, `https://offline.example.com/api/v1/...`
-
-## 11. Deployment notes
-
-### Mode A (Workers)
-
-1. Create D1 + set secrets
-2. Register pauth L2 OAuth client: redirect `https://offline.example.com/auth/callback`
-3. Bind custom domain; deploy Worker + assets
-4. Admin opens site → pauth login → configure 115 cookies → create API users
-
-### Mode B (VPS, optional)
-
-- Run the same app via Node/workerd
-- Caddy: bypass `forward_auth` for `/api*`; protect UI with pauth L1 `/api/verify`
-- Document snippet only; no personal hostnames
-
-## 12. Security notes
-
-- Encrypt 115 cookies and revealable API tokens at rest
-- HTTPS only in production
-- CSRF protection on cookie-authenticated admin mutating routes
-- Rate-limit token auth endpoints lightly if cheap to do on Workers
-- Captcha and 115 risk remain; do not automate captcha bypass
-- Public `/api/v1` is powerful (writes to the shared 115 account)—treat tokens like passwords
-
-## 13. Implementation reference (115)
-
-Derived from `/Users/kenny/codes/extension/115 plus` (not vendored; reimplement cleanly):
-
-- Add: `POST https://115.com/web/lixian/?ct=lixian&ac=add_task_url`
-- Sign/space: `GET https://115.com/?ct=offline&ac=space`
-- Tasks: `task_lists` / `task_del` / `task_retry` / `task_clear`
-- UA: `Mozilla/5.0 115Browser/35.6.0.3`
-- Torrents → magnet client-side (here: Worker-side), never multipart upload to 115
-
-## 14. Success criteria
-
-- Admin can log in via pauth, set cookies by paste and by QR, and see verification status
-- Admin can create two API users sharing one CID and one user with another CID; tokens revealable in UI
-- Bearer API can add magnet and torrent; path always equals that user’s `path_id`
-- API user cannot access admin HTML or admin JSON
-- Fresh clone of the public repo has no personal identifiers; deploy docs work with `example.com` placeholders
-- Optional: documented Caddy bypass for `/api*` for mode B
-
-## 15. Open follow-ups (explicitly deferred)
-
-- Tampermonkey script repository
-- Per-user task history filtered in API
-- QR appType preference UI beyond a sensible default (e.g. `alipaymini`)
+- Tampermonkey 脚本仓库
+- API 侧按用户过滤的任务历史
+- 扫码 appType 的复杂偏好 UI（v1 给合理默认即可）
