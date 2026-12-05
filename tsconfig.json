@@ -5,7 +5,8 @@
     "moduleResolution": "Bundler",
     "lib": ["ES2022"],
     "types": [
-      "@cloudflare/workers-types/2023-07-01"
+      "@cloudflare/workers-types/2023-07-01",
+      "@cloudflare/vitest-pool-workers"
     ],
     "strict": true,
     "skipLibCheck": true,
