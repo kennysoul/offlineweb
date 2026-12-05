@@ -22,7 +22,7 @@
 - 管理员：115 Cookie（粘贴 / 扫码）、API 用户与 Token、离线任务、手动提交
 - 普通用户：仅 Bearer API；强制落到管理员分配的目录 CID
 - 全站共用一套 115 Cookie；用户之间只区分保存目录
-- 管理员登录：初始化用户名+密码；可再绑定 Passkey、pauth；密码登录可开关
+- 管理员登录：初始化用户名+密码；可再绑定 Passkey、OIDC；密码登录可开关
 
 ### 不做（v1）
 
@@ -36,19 +36,19 @@
 ### 3.1 主路径（Workers）
 
 ```text
-管理员浏览器 ──密码 / Passkey / pauth──► offline.example.com（本站 session）
+管理员浏览器 ──密码 / Passkey / OIDC──► offline.example.com（本站 session）
 Tampermonkey ──Bearer Token──────────► offline.example.com /api/v1/*
 Worker ──────Cookie + 115Browser UA──► 115.com 离线接口
-（可选）pauth L2 ◄── OIDC ── offline.example.com
+（可选）OIDC IdP ◄── Discovery ── offline.example.com
 ```
 
-- **管理员身份**在本站维护（见 §4），不是「凡能进 pauth 的都是管理员」。
+- **管理员身份**在本站维护（见 §4），不是「凡能登录 IdP 的都是管理员」。
 - **`/api/v1/*`** 只认 API Token，不走管理员登录（应用内跳过交互式鉴权）。
-- 可选对接已有 **pauth**（`auth.example.com`）作第三种管理员登录方式。
+- 可选对接任意标准 **OIDC** IdP（`auth.example.com`）作第三种管理员登录方式。
 
 ### 3.2 可选 VPS（同构）
 
-同一套应用。若前面还有网关做 forward_auth，需将 `/api*` 放行，由本应用校验 Token；管理员 UI 鉴权仍以本站为准（密码 / Passkey / pauth），避免与网关双重登录冲突。文档只给 Caddy 示例片段，不写真实主机名。
+同一套应用。若前面还有网关做 forward_auth，需将 `/api*` 放行，由本应用校验 Token；管理员 UI 鉴权仍以本站为准（密码 / Passkey / OIDC），避免与网关双重登录冲突。文档只给 Caddy 示例片段，不写真实主机名。
 
 ### 3.3 技术选型
 
@@ -72,7 +72,7 @@ Worker ──────Cookie + 115Browser UA──► 115.com 离线接口
 3. 完成后系统状态 `NEEDS_SETUP → ACTIVE`
 4. Setup 完成前，除 setup 接口外均不可用
 
-便于无 pauth、无 Passkey 设备时先把服务拉起来。
+便于无 OIDC、无 Passkey 设备时先把服务拉起来。
 
 ### 4.2 登录方式（可并存）
 
@@ -80,21 +80,21 @@ Worker ──────Cookie + 115Browser UA──► 115.com 离线接口
 |------|------|
 | **用户名 + 密码** | 默认启用；Setup 后立即可用 |
 | **Passkey** | 本站 WebAuthn（RP = `offline.example.com`）；管理员登录后在「安全设置」里注册 |
-| **pauth** | 可选 OIDC/L2：跳转 `auth.example.com`，回调后建立**本站 session**；pauth 短时 access token 不作长期凭证 |
+| **OIDC** | 可选标准 OIDC（Discovery）：跳转 IdP，回调后建立**本站 session**；IdP 短时 access token 不作长期凭证 |
 
 登录页按当前开关展示可用方式。成功后一律签发 **本站 session cookie**。
 
 ### 4.3 密码登录开关
 
-- 在至少绑定 **一种** 非密码方式（Passkey 或 pauth）之后，管理员可在设置中 **启用 / 禁用密码登录**。
+- 在至少绑定 **一种** 非密码方式（Passkey 或 OIDC）之后，管理员可在设置中 **启用 / 禁用密码登录**。
 - **禁止**在「仅剩密码」时关闭密码登录（否则锁死）。
 - 禁用密码后：登录页不显示密码表单；已有密码哈希可保留，便于日后重新开启。
-- 修改密码、解绑 Passkey、断开 pauth 时做同样的「至少保留一种可用登录方式」校验。
+- 修改密码、解绑 Passkey、断开 OIDC 时做同样的「至少保留一种可用登录方式」校验。
 
 ### 4.4 与旧结论的差异
 
-不再采用「能登录 pauth 的用户自动全是管理员」。  
-管理员账号在 offlineweb 内创建；pauth 只是可选登录通道（需在本站完成绑定 / 配置 client）。
+不再采用「能登录 IdP 的用户自动全是管理员」。  
+管理员账号在 offlineweb 内创建；OIDC 只是可选登录通道（需在本站完成绑定 / 配置 client）。
 
 ## 5. API 用户（普通用户）
 
@@ -148,12 +148,12 @@ Worker ──────Cookie + 115Browser UA──► 115.com 离线接口
 admins          管理员（用户名、密码哈希、密码登录是否允许等）
 admin_passkeys  WebAuthn 凭证
 admin_sessions  本站会话
-settings        115 Cookie 密文、pauth client 配置、功能开关等
+settings        115 Cookie 密文、OIDC client 配置、功能开关等
 api_users       name, path_id, enabled, token_hash, token_enc
 audit_logs      建议 v1：改 Cookie、建用户、转 Token、关键登录等
 ```
 
-`settings` 示例开关：`password_login_enabled`、`pauth_enabled`、加密 Cookie blob。
+`settings` 示例开关：`password_login_enabled`、`oidc_enabled`、加密 Cookie blob。
 
 ## 9. 对外 API
 
@@ -174,8 +174,8 @@ audit_logs      建议 v1：改 Cookie、建用户、转 Token、关键登录等
 
 均需本站管理员 session：
 
-1. Setup / 登录 / 登出（按开关显示密码、Passkey、pauth）
-2. 安全设置：改密、注册/删除 Passkey、配置/绑定 pauth、开关密码登录
+1. Setup / 登录 / 登出（按开关显示密码、Passkey、OIDC）
+2. 安全设置：改密、注册/删除 Passkey、配置/绑定 OIDC、开关密码登录
 3. 115 Cookie：粘贴、扫码、校验、清除
 4. API 用户：创建、`path_id`、启停、生成/轮换/禁用 Token、明文展示
 5. 提交：链接或种子（管理员可覆盖路径）
@@ -188,7 +188,7 @@ audit_logs      建议 v1：改 Cookie、建用户、转 Token、关键登录等
 
 **做法：** `wrangler.jsonc` 占位；真实配置进 gitignore 的 `wrangler.local.jsonc` / `.dev.vars`；说明一律 `offline.example.com` / `auth.example.com`。
 
-**Workers 部署顺序（摘要）：** 建 D1 → 配 Secrets → 部署并绑域名 → 打开站点完成 Setup（用户名密码）→ 配 115 Cookie →（可选）Passkey / pauth → 建 API 用户。
+**Workers 部署顺序（摘要）：** 建 D1 → 配 Secrets → 部署并绑域名 → 打开站点完成 Setup（用户名密码）→ 配 115 Cookie →（可选）Passkey / OIDC → 建 API 用户。
 
 ## 12. 安全要点
 
@@ -200,7 +200,7 @@ audit_logs      建议 v1：改 Cookie、建用户、转 Token、关键登录等
 
 ## 13. 验收标准
 
-- Setup 后可用用户名密码登录；绑定 Passkey 或 pauth 后可关闭密码登录，且无法在无备用方式时关闭
+- Setup 后可用用户名密码登录；绑定 Passkey 或 OIDC 后可关闭密码登录，且无法在无备用方式时关闭
 - 管理员可贴 Cookie / 扫码并校验
 - 可建两名 API 用户共享同一 CID、另一用户不同 CID；Token 可回显
 - Bearer 可提交 magnet 与种子；路径恒为用户 `path_id`

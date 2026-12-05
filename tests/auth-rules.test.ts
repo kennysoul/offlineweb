@@ -57,12 +57,12 @@ describe("auth rules: setup, password login, session", () => {
       state: string;
       passwordLoginEnabled: boolean;
       passkeyConfigured: boolean;
-      pauthConfigured: boolean;
+      oidcConfigured: boolean;
     };
     expect(body.state).toBe("NEEDS_SETUP");
     expect(body.passwordLoginEnabled).toBe(true);
     expect(body.passkeyConfigured).toBe(false);
-    expect(body.pauthConfigured).toBe(false);
+    expect(body.oidcConfigured).toBe(false);
   });
 
   it("POST /api/setup rejects password shorter than 8", async () => {
@@ -84,12 +84,12 @@ describe("auth rules: setup, password login, session", () => {
       state: string;
       passwordLoginEnabled: boolean;
       passkeyConfigured: boolean;
-      pauthConfigured: boolean;
+      oidcConfigured: boolean;
     };
     expect(body.state).toBe("ACTIVE");
     expect(body.passwordLoginEnabled).toBe(true);
     expect(body.passkeyConfigured).toBe(false);
-    expect(body.pauthConfigured).toBe(false);
+    expect(body.oidcConfigured).toBe(false);
   });
 
   it("second POST /api/setup returns 400 already_setup and state stays ACTIVE", async () => {
@@ -115,14 +115,14 @@ describe("auth rules: setup, password login, session", () => {
     );
   });
 
-  it("bare pauth_issuer does not count as pauthConfigured / alternate login", async () => {
+  it("bare oidc_issuer does not count as oidcConfigured / alternate login", async () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "correct-password-123");
-    await setSetting(e.DB, "pauth_issuer", "https://auth.example.com");
+    await setSetting(e.DB, "oidc_issuer", "https://auth.example.com");
 
     const stateRes = await app.request("/api/system/state", {}, e);
-    const state = (await stateRes.json()) as { pauthConfigured: boolean };
-    expect(state.pauthConfigured).toBe(false);
+    const state = (await stateRes.json()) as { oidcConfigured: boolean };
+    expect(state.oidcConfigured).toBe(false);
 
     const loginRes = await loginPassword(e, "admin", "correct-password-123");
     const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
@@ -181,7 +181,7 @@ describe("auth rules: setup, password login, session", () => {
     expect(body.passwordLoginEnabled).toBe(false);
   });
 
-  it("cannot disable password login when no Passkey/pauth → 400", async () => {
+  it("cannot disable password login when no Passkey/OIDC → 400", async () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "correct-password-123");
 
@@ -302,7 +302,7 @@ describe("auth rules: Passkey guards", () => {
     expect(body.passwordLoginEnabled).toBe(false);
   });
 
-  it("DELETE last Passkey while password disabled and no pauth → 400", async () => {
+  it("DELETE last Passkey while password disabled and no OIDC → 400", async () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "correct-password-123");
     const { id } = await insertPasskeyFixture(e);
@@ -375,7 +375,7 @@ describe("auth rules: Passkey guards", () => {
   });
 });
 
-describe("auth rules: pauth OIDC", () => {
+describe("auth rules: OIDC", () => {
   beforeAll(async () => {
     await ensureSchema(env.DB);
   });
@@ -387,35 +387,24 @@ describe("auth rules: pauth OIDC", () => {
     return cookieVal;
   }
 
-  async function putPauth(
-    e: Env,
-    cookie: string,
-    body: {
-      issuer: string;
-      clientId: string;
-      clientSecret: string;
-      redirectUri: string;
-    }
-  ) {
-    return app.request(
-      "/admin/api/security/pauth",
-      {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          Cookie: `admin_session=${cookie}`,
-        },
-        body: JSON.stringify(body),
-      },
-      e
-    );
-  }
-
-  function mockTokenFetch(sub: string) {
+  function mockOidcFetch(opts?: { sub?: string; token?: boolean }) {
     const originalFetch = globalThis.fetch;
+    const sub = opts?.sub ?? "user-sub";
+    const withToken = opts?.token !== false;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "https://auth.example.com/api/l2/token") {
+      if (url === "https://auth.example.com/.well-known/openid-configuration") {
+        return new Response(
+          JSON.stringify({
+            issuer: "https://auth.example.com",
+            authorization_endpoint: "https://auth.example.com/authorize",
+            token_endpoint: "https://auth.example.com/token",
+            userinfo_endpoint: "https://auth.example.com/userinfo",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (withToken && url === "https://auth.example.com/token") {
         return new Response(
           JSON.stringify({
             access_token: "atok",
@@ -433,27 +422,62 @@ describe("auth rules: pauth OIDC", () => {
     };
   }
 
-  async function bindPauthWithSub(
+  async function putOidc(
+    e: Env,
+    cookie: string,
+    body: {
+      issuer: string;
+      clientId: string;
+      clientSecret: string;
+      redirectUri: string;
+    }
+  ) {
+    const restore = mockOidcFetch({ token: false });
+    try {
+      return await app.request(
+        "/admin/api/security/oidc",
+        {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            Cookie: `admin_session=${cookie}`,
+          },
+          body: JSON.stringify(body),
+        },
+        e
+      );
+    } finally {
+      restore();
+    }
+  }
+
+  async function bindOidcWithSub(
     e: Env,
     cookie: string,
     sub: string
   ): Promise<string> {
-    const bindStart = await app.request(
-      "/admin/api/security/pauth/bind",
-      { headers: { Cookie: `admin_session=${cookie}` } },
-      e
-    );
+    const restoreDisc = mockOidcFetch({ token: false });
+    let bindStart: Response;
+    try {
+      bindStart = await app.request(
+        "/admin/api/security/oidc/bind",
+        { headers: { Cookie: `admin_session=${cookie}` } },
+        e
+      );
+    } finally {
+      restoreDisc();
+    }
     expect(bindStart.status).toBe(302);
     const authorizeUrl = new URL(bindStart.headers.get("Location")!);
     const state = authorizeUrl.searchParams.get("state")!;
-    const attemptId = getCookieFromResponse(bindStart, "pauth_oidc_attempt");
+    const attemptId = getCookieFromResponse(bindStart, "oidc_attempt");
     expect(attemptId).toBeTruthy();
 
-    const restore = mockTokenFetch(sub);
+    const restore = mockOidcFetch({ sub });
     try {
       const cbRes = await app.request(
         `/auth/callback?code=bind-code&state=${encodeURIComponent(state)}`,
-        { headers: { Cookie: `pauth_oidc_attempt=${attemptId}` } },
+        { headers: { Cookie: `oidc_attempt=${attemptId}` } },
         e
       );
       expect(cbRes.status).toBe(302);
@@ -465,22 +489,22 @@ describe("auth rules: pauth OIDC", () => {
     }
   }
 
-  it("GET /admin/api/login/pauth/start without config → 400", async () => {
+  it("GET /admin/api/login/oidc/start without config → 400", async () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "correct-password-123");
 
-    const res = await app.request("/admin/api/login/pauth/start", {}, e);
+    const res = await app.request("/admin/api/login/oidc/start", {}, e);
     expect(res.status).toBe(400);
     const err = (await res.json()) as { error: string };
-    expect(err.error).toBe("pauth_not_configured");
+    expect(err.error).toBe("oidc_not_configured");
   });
 
-  it("PUT pauth does not enable; password cannot be disabled until bind", async () => {
+  it("PUT oidc does not enable; password cannot be disabled until bind", async () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "correct-password-123");
     const cookie = await sessionCookie(e);
 
-    const putRes = await putPauth(e, cookie, {
+    const putRes = await putOidc(e, cookie, {
       issuer: "https://auth.example.com",
       clientId: "offlineweb",
       clientSecret: "sec_test_secret",
@@ -490,11 +514,11 @@ describe("auth rules: pauth OIDC", () => {
 
     const stateRes = await app.request("/api/system/state", {}, e);
     const state = (await stateRes.json()) as {
-      pauthConfigured: boolean;
-      pauthClientConfigured: boolean;
+      oidcConfigured: boolean;
+      oidcClientConfigured: boolean;
     };
-    expect(state.pauthConfigured).toBe(false);
-    expect(state.pauthClientConfigured).toBe(true);
+    expect(state.oidcConfigured).toBe(false);
+    expect(state.oidcClientConfigured).toBe(true);
 
     const disableRes = await app.request(
       "/admin/api/security/password-login",
@@ -510,7 +534,7 @@ describe("auth rules: pauth OIDC", () => {
     );
     expect(disableRes.status).toBe(400);
 
-    const startRes = await app.request("/admin/api/login/pauth/start", {}, e);
+    const startRes = await app.request("/admin/api/login/oidc/start", {}, e);
     expect(startRes.status).toBe(400);
   });
 
@@ -518,7 +542,7 @@ describe("auth rules: pauth OIDC", () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "correct-password-123");
     const cookie = await sessionCookie(e);
-    await putPauth(e, cookie, {
+    await putOidc(e, cookie, {
       issuer: "https://auth.example.com",
       clientId: "offlineweb",
       clientSecret: "sec_test_secret",
@@ -530,16 +554,16 @@ describe("auth rules: pauth OIDC", () => {
     const oauthState = crypto.randomUUID();
     await setEphemeralSetting(
       e.DB,
-      `pauth_oidc_state:${attemptId}`,
+      `oidc_state:${attemptId}`,
       JSON.stringify({ state: oauthState, mode: "login" }),
       600
     );
 
-    const restore = mockTokenFetch("unbound-sub");
+    const restore = mockOidcFetch({ sub: "unbound-sub" });
     try {
       const cb = await app.request(
         `/auth/callback?code=x&state=${encodeURIComponent(oauthState)}`,
-        { headers: { Cookie: `pauth_oidc_attempt=${attemptId}` } },
+        { headers: { Cookie: `oidc_attempt=${attemptId}` } },
         e
       );
       expect(cb.status).toBe(400);
@@ -555,34 +579,40 @@ describe("auth rules: pauth OIDC", () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "correct-password-123");
     const cookie = await sessionCookie(e);
-    await putPauth(e, cookie, {
+    await putOidc(e, cookie, {
       issuer: "https://auth.example.com",
       clientId: "offlineweb",
       clientSecret: "sec_test_secret",
       redirectUri: "https://offline.example.com/auth/callback",
     });
 
-    await bindPauthWithSub(e, cookie, "user-sub-1");
+    await bindOidcWithSub(e, cookie, "user-sub-1");
 
     const stateRes = await app.request("/api/system/state", {}, e);
-    const state = (await stateRes.json()) as { pauthConfigured: boolean };
-    expect(state.pauthConfigured).toBe(true);
+    const state = (await stateRes.json()) as { oidcConfigured: boolean };
+    expect(state.oidcConfigured).toBe(true);
 
     // Login start redirects when bound/enabled
-    const startRes = await app.request("/admin/api/login/pauth/start", {}, e);
+    const restoreDisc = mockOidcFetch({ token: false });
+    let startRes: Response;
+    try {
+      startRes = await app.request("/admin/api/login/oidc/start", {}, e);
+    } finally {
+      restoreDisc();
+    }
     expect(startRes.status).toBe(302);
     const authorizeUrl = new URL(startRes.headers.get("Location")!);
-    expect(authorizeUrl.pathname).toBe("/api/l2/authorize");
+    expect(authorizeUrl.pathname).toBe("/authorize");
     const stateParam = authorizeUrl.searchParams.get("state")!;
-    const attemptId = getCookieFromResponse(startRes, "pauth_oidc_attempt");
+    const attemptId = getCookieFromResponse(startRes, "oidc_attempt");
     expect(attemptId).toBeTruthy();
 
     // Mismatched sub
-    let restore = mockTokenFetch("other-sub");
+    let restore = mockOidcFetch({ sub: "other-sub" });
     try {
       const bad = await app.request(
         `/auth/callback?code=login-code&state=${encodeURIComponent(stateParam)}`,
-        { headers: { Cookie: `pauth_oidc_attempt=${attemptId}` } },
+        { headers: { Cookie: `oidc_attempt=${attemptId}` } },
         e
       );
       expect(bad.status).toBe(400);
@@ -593,16 +623,22 @@ describe("auth rules: pauth OIDC", () => {
     }
 
     // Matching sub — new login attempt
-    const start2 = await app.request("/admin/api/login/pauth/start", {}, e);
+    const restoreDisc2 = mockOidcFetch({ token: false });
+    let start2: Response;
+    try {
+      start2 = await app.request("/admin/api/login/oidc/start", {}, e);
+    } finally {
+      restoreDisc2();
+    }
     const state2 = new URL(start2.headers.get("Location")!).searchParams.get(
       "state"
     )!;
-    const attempt2 = getCookieFromResponse(start2, "pauth_oidc_attempt")!;
-    restore = mockTokenFetch("user-sub-1");
+    const attempt2 = getCookieFromResponse(start2, "oidc_attempt")!;
+    restore = mockOidcFetch({ sub: "user-sub-1" });
     try {
       const ok = await app.request(
         `/auth/callback?code=login-code-2&state=${encodeURIComponent(state2)}`,
-        { headers: { Cookie: `pauth_oidc_attempt=${attempt2}` } },
+        { headers: { Cookie: `oidc_attempt=${attempt2}` } },
         e
       );
       expect(ok.status).toBe(302);
@@ -646,29 +682,36 @@ describe("auth rules: pauth OIDC", () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "correct-password-123");
     const cookie = await sessionCookie(e);
-    await putPauth(e, cookie, {
+    await putOidc(e, cookie, {
       issuer: "https://auth.example.com",
       clientId: "offlineweb",
       clientSecret: "sec_test_secret",
       redirectUri: "https://offline.example.com/auth/callback",
     });
-    await bindPauthWithSub(e, cookie, "user-sub-iso");
+    await bindOidcWithSub(e, cookie, "user-sub-iso");
 
-    const a = await app.request("/admin/api/login/pauth/start", {}, e);
-    const b = await app.request("/admin/api/login/pauth/start", {}, e);
+    const restoreDisc = mockOidcFetch({ token: false });
+    let a: Response;
+    let b: Response;
+    try {
+      a = await app.request("/admin/api/login/oidc/start", {}, e);
+      b = await app.request("/admin/api/login/oidc/start", {}, e);
+    } finally {
+      restoreDisc();
+    }
     expect(a.status).toBe(302);
     expect(b.status).toBe(302);
     const stateA = new URL(a.headers.get("Location")!).searchParams.get("state")!;
-    const attemptA = getCookieFromResponse(a, "pauth_oidc_attempt")!;
-    const attemptB = getCookieFromResponse(b, "pauth_oidc_attempt")!;
+    const attemptA = getCookieFromResponse(a, "oidc_attempt")!;
+    const attemptB = getCookieFromResponse(b, "oidc_attempt")!;
     expect(attemptA).not.toBe(attemptB);
 
-    const restore = mockTokenFetch("user-sub-iso");
+    const restore = mockOidcFetch({ sub: "user-sub-iso" });
     try {
       // First attempt still valid after second start
       const cb = await app.request(
         `/auth/callback?code=iso&state=${encodeURIComponent(stateA)}`,
-        { headers: { Cookie: `pauth_oidc_attempt=${attemptA}` } },
+        { headers: { Cookie: `oidc_attempt=${attemptA}` } },
         e
       );
       expect(cb.status).toBe(302);
@@ -700,17 +743,17 @@ describe("auth rules: pauth OIDC", () => {
     expect(err.error).toBe("csrf_origin_mismatch");
   });
 
-  it("DELETE pauth while password disabled and no Passkey → 400", async () => {
+  it("DELETE oidc while password disabled and no Passkey → 400", async () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "correct-password-123");
     const cookie = await sessionCookie(e);
-    await putPauth(e, cookie, {
+    await putOidc(e, cookie, {
       issuer: "https://auth.example.com",
       clientId: "offlineweb",
       clientSecret: "sec_test_secret",
       redirectUri: "https://offline.example.com/auth/callback",
     });
-    await bindPauthWithSub(e, cookie, "user-sub-del");
+    await bindOidcWithSub(e, cookie, "user-sub-del");
 
     const disableRes = await app.request(
       "/admin/api/security/password-login",
@@ -727,7 +770,7 @@ describe("auth rules: pauth OIDC", () => {
     expect(disableRes.status).toBe(200);
 
     const delRes = await app.request(
-      "/admin/api/security/pauth",
+      "/admin/api/security/oidc",
       {
         method: "DELETE",
         headers: { Cookie: `admin_session=${cookie}` },
@@ -739,20 +782,20 @@ describe("auth rules: pauth OIDC", () => {
     expect(err.error).toBe("cannot_remove_last_login_method");
   });
 
-  it("DELETE pauth allowed when password login still enabled", async () => {
+  it("DELETE oidc allowed when password login still enabled", async () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "correct-password-123");
     const cookie = await sessionCookie(e);
-    await putPauth(e, cookie, {
+    await putOidc(e, cookie, {
       issuer: "https://auth.example.com",
       clientId: "offlineweb",
       clientSecret: "sec_test_secret",
       redirectUri: "https://offline.example.com/auth/callback",
     });
-    await bindPauthWithSub(e, cookie, "user-sub-del2");
+    await bindOidcWithSub(e, cookie, "user-sub-del2");
 
     const delRes = await app.request(
-      "/admin/api/security/pauth",
+      "/admin/api/security/oidc",
       {
         method: "DELETE",
         headers: { Cookie: `admin_session=${cookie}` },
@@ -763,10 +806,10 @@ describe("auth rules: pauth OIDC", () => {
 
     const stateRes = await app.request("/api/system/state", {}, e);
     const state = (await stateRes.json()) as {
-      pauthConfigured: boolean;
-      pauthClientConfigured: boolean;
+      oidcConfigured: boolean;
+      oidcClientConfigured: boolean;
     };
-    expect(state.pauthConfigured).toBe(false);
-    expect(state.pauthClientConfigured).toBe(false);
+    expect(state.oidcConfigured).toBe(false);
+    expect(state.oidcClientConfigured).toBe(false);
   });
 });

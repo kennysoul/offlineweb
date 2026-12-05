@@ -46,7 +46,7 @@ curl -sS ${origin}/api/v1/tasks/torrent \\
       <section className="panel">
         <h2>管理端说明</h2>
         <p className="muted">
-          管理员用本站 session（密码 / Passkey / pauth）。API Token 不能访问管理
+          管理员用本站 session（密码 / Passkey / OIDC）。API Token 不能访问管理
           HTML 或 <code>/admin/api/*</code>。网关若做 forward_auth，请放行{" "}
           <code>/api*</code> 由本应用校验 Token。
         </p>

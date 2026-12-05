@@ -4,11 +4,21 @@ export type SystemStateResponse = {
   state: "NEEDS_SETUP" | "ACTIVE";
   passwordLoginEnabled: boolean;
   passkeyConfigured: boolean;
-  /** True only after successful in-app pauth identity bind. */
-  pauthConfigured: boolean;
+  /** True only after successful in-app OIDC identity bind. */
+  oidcConfigured: boolean;
   /** OIDC client credentials saved (may be unbound / not yet enabled). */
-  pauthClientConfigured: boolean;
+  oidcClientConfigured: boolean;
 };
+
+async function getSettingWithLegacy(
+  db: D1Database,
+  oidcKey: string
+): Promise<string | null> {
+  const current = await getSetting(db, oidcKey);
+  if (current !== null) return current;
+  const legacy = "pauth_" + oidcKey.slice("oidc_".length);
+  return getSetting(db, legacy);
+}
 
 export async function isPasswordLoginEnabled(db: D1Database): Promise<boolean> {
   const val = await getSetting(db, "password_login_enabled");
@@ -23,22 +33,22 @@ export async function isPasskeyConfigured(db: D1Database): Promise<boolean> {
   return (row?.n ?? 0) > 0;
 }
 
-export async function isPauthConfigured(db: D1Database): Promise<boolean> {
+export async function isOidcConfigured(db: D1Database): Promise<boolean> {
   // Enabled only after successful bind callback — not merely on PUT config.
   const [enabled, boundSub] = await Promise.all([
-    getSetting(db, "pauth_enabled"),
-    getSetting(db, "pauth_bound_sub"),
+    getSettingWithLegacy(db, "oidc_enabled"),
+    getSettingWithLegacy(db, "oidc_bound_sub"),
   ]);
   const enabledOk = enabled === "true" || enabled === "1";
   return enabledOk && !!boundSub;
 }
 
-export async function hasPauthClientConfig(db: D1Database): Promise<boolean> {
+export async function hasOidcClientConfig(db: D1Database): Promise<boolean> {
   const [issuer, clientId, secretEnc, redirectUri] = await Promise.all([
-    getSetting(db, "pauth_issuer"),
-    getSetting(db, "pauth_client_id"),
-    getSetting(db, "pauth_client_secret"),
-    getSetting(db, "pauth_redirect_uri"),
+    getSettingWithLegacy(db, "oidc_issuer"),
+    getSettingWithLegacy(db, "oidc_client_id"),
+    getSettingWithLegacy(db, "oidc_client_secret"),
+    getSettingWithLegacy(db, "oidc_redirect_uri"),
   ]);
   return !!(issuer && clientId && secretEnc && redirectUri);
 }
@@ -52,20 +62,20 @@ export async function getSystemState(db: D1Database): Promise<SystemStateRespons
   const [
     passwordLoginEnabled,
     passkeyConfigured,
-    pauthConfigured,
-    pauthClientConfigured,
+    oidcConfigured,
+    oidcClientConfigured,
   ] = await Promise.all([
     isPasswordLoginEnabled(db),
     isPasskeyConfigured(db),
-    isPauthConfigured(db),
-    hasPauthClientConfig(db),
+    isOidcConfigured(db),
+    hasOidcClientConfig(db),
   ]);
 
   return {
     state: hasAdmin ? "ACTIVE" : "NEEDS_SETUP",
     passwordLoginEnabled,
     passkeyConfigured,
-    pauthConfigured,
-    pauthClientConfigured,
+    oidcConfigured,
+    oidcClientConfigured,
   };
 }

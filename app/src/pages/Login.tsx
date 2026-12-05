@@ -91,22 +91,22 @@ export default function Login({ state, onDone }: Props) {
           </button>
         ) : null}
 
-        {state.pauthConfigured ? (
+        {state.oidcConfigured ? (
           <button
             type="button"
             className="secondary"
             disabled={busy}
             onClick={() => {
-              window.location.href = "/admin/api/login/pauth/start";
+              window.location.href = "/admin/api/login/oidc/start";
             }}
           >
-            使用 pauth 登录
+            使用 OIDC 登录
           </button>
         ) : null}
 
         {!state.passwordLoginEnabled &&
         !state.passkeyConfigured &&
-        !state.pauthConfigured ? (
+        !state.oidcConfigured ? (
           <div className="msg error">没有可用的登录方式</div>
         ) : null}
 

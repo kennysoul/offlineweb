@@ -13,18 +13,18 @@ import {
 import {
   isPasswordLoginEnabled,
   isPasskeyConfigured,
-  isPauthConfigured,
+  isOidcConfigured,
 } from "../lib/system-state";
 import { requireAdmin, type AdminVariables } from "../middleware/admin-session";
 import {
-  beginPauthBind,
-  beginPauthLogin,
-  clearPauthConfig,
-  completePauthCallback,
-  PAUTH_ATTEMPT_COOKIE,
-  pauthAttemptCookieOptions,
-  savePauthConfig,
-} from "../services/pauth";
+  beginOidcBind,
+  beginOidcLogin,
+  clearOidcConfig,
+  completeOidcCallback,
+  OIDC_ATTEMPT_COOKIE,
+  oidcAttemptCookieOptions,
+  saveOidcConfig,
+} from "../services/oidc";
 
 const adminAuth = new Hono<{ Bindings: Env; Variables: AdminVariables }>();
 
@@ -112,11 +112,11 @@ adminAuth.post(
     }
 
     if (body.enabled === false) {
-      const [passkeyConfigured, pauthConfigured] = await Promise.all([
+      const [passkeyConfigured, oidcConfigured] = await Promise.all([
         isPasskeyConfigured(c.env.DB),
-        isPauthConfigured(c.env.DB),
+        isOidcConfigured(c.env.DB),
       ]);
-      if (!passkeyConfigured && !pauthConfigured) {
+      if (!passkeyConfigured && !oidcConfigured) {
         return c.json(
           { error: "cannot_disable_password_without_alternate" },
           400
@@ -133,7 +133,7 @@ adminAuth.post(
   }
 );
 
-adminAuth.put("/admin/api/security/pauth", requireAdmin, async (c) => {
+adminAuth.put("/admin/api/security/oidc", requireAdmin, async (c) => {
   let body: {
     issuer?: string;
     clientId?: string;
@@ -155,54 +155,58 @@ adminAuth.put("/admin/api/security/pauth", requireAdmin, async (c) => {
   }
 
   try {
-    await savePauthConfig(c.env, {
+    await saveOidcConfig(c.env, {
       issuer,
       clientId,
       clientSecret,
       redirectUri,
     });
-  } catch {
-    return c.json({ error: "incomplete_pauth_config" }, 400);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (msg === "discovery_failed" || msg === "discovery_invalid") {
+      return c.json({ error: msg }, 400);
+    }
+    return c.json({ error: "incomplete_oidc_config" }, 400);
   }
   return c.json({ ok: true, enabled: false });
 });
 
-adminAuth.delete("/admin/api/security/pauth", requireAdmin, async (c) => {
-  const result = await clearPauthConfig(c.env.DB);
+adminAuth.delete("/admin/api/security/oidc", requireAdmin, async (c) => {
+  const result = await clearOidcConfig(c.env.DB);
   if (result === "cannot_remove_last_login_method") {
     return c.json({ error: "cannot_remove_last_login_method" }, 400);
   }
   if (result === "not_configured") {
-    return c.json({ error: "pauth_not_configured" }, 400);
+    return c.json({ error: "oidc_not_configured" }, 400);
   }
   return c.json({ ok: true });
 });
 
-/** Start OIDC bind while an admin session is present (stores pauth sub on callback). */
-adminAuth.get("/admin/api/security/pauth/bind", requireAdmin, async (c) => {
-  const result = await beginPauthBind(c.env, c.get("adminId"));
+/** Start OIDC bind while an admin session is present (stores IdP sub on callback). */
+adminAuth.get("/admin/api/security/oidc/bind", requireAdmin, async (c) => {
+  const result = await beginOidcBind(c.env, c.get("adminId"));
   if (!result.ok) {
     return c.json({ error: result.error }, 400);
   }
   setCookie(
     c,
-    PAUTH_ATTEMPT_COOKIE,
+    OIDC_ATTEMPT_COOKIE,
     result.attemptId,
-    pauthAttemptCookieOptions()
+    oidcAttemptCookieOptions()
   );
   return c.redirect(result.url, 302);
 });
 
-adminAuth.get("/admin/api/login/pauth/start", async (c) => {
-  const result = await beginPauthLogin(c.env);
+adminAuth.get("/admin/api/login/oidc/start", async (c) => {
+  const result = await beginOidcLogin(c.env);
   if (!result.ok) {
     return c.json({ error: result.error }, 400);
   }
   setCookie(
     c,
-    PAUTH_ATTEMPT_COOKIE,
+    OIDC_ATTEMPT_COOKIE,
     result.attemptId,
-    pauthAttemptCookieOptions()
+    oidcAttemptCookieOptions()
   );
   return c.redirect(result.url, 302);
 });
@@ -214,10 +218,10 @@ adminAuth.get("/auth/callback", async (c) => {
     return c.json({ error: "code_and_state_required" }, 400);
   }
 
-  const attemptId = getCookie(c, PAUTH_ATTEMPT_COOKIE) ?? "";
-  deleteCookie(c, PAUTH_ATTEMPT_COOKIE, pauthAttemptCookieOptions());
+  const attemptId = getCookie(c, OIDC_ATTEMPT_COOKIE) ?? "";
+  deleteCookie(c, OIDC_ATTEMPT_COOKIE, oidcAttemptCookieOptions());
 
-  const completed = await completePauthCallback(c.env, code, state, attemptId);
+  const completed = await completeOidcCallback(c.env, code, state, attemptId);
   if (!completed.ok) {
     return c.json({ error: completed.error }, 400);
   }

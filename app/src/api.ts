@@ -2,8 +2,8 @@ export type SystemState = {
   state: "NEEDS_SETUP" | "ACTIVE";
   passwordLoginEnabled: boolean;
   passkeyConfigured: boolean;
-  pauthConfigured: boolean;
-  pauthClientConfigured: boolean;
+  oidcConfigured: boolean;
+  oidcClientConfigured: boolean;
 };
 
 export type ApiError = { error?: string; message?: string; [k: string]: unknown };

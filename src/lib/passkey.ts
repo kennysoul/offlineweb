@@ -5,7 +5,7 @@ import {
 } from "./settings";
 import {
   isPasswordLoginEnabled,
-  isPauthConfigured,
+  isOidcConfigured,
 } from "./system-state";
 import {
   authenticationOptionsJSON,
@@ -249,11 +249,11 @@ export async function deletePasskeyForAdmin(
   const isLast = (countRow?.n ?? 0) <= 1;
 
   if (isLast) {
-    const [passwordEnabled, pauthConfigured] = await Promise.all([
+    const [passwordEnabled, oidcConfigured] = await Promise.all([
       isPasswordLoginEnabled(db),
-      isPauthConfigured(db),
+      isOidcConfigured(db),
     ]);
-    if (!passwordEnabled && !pauthConfigured) {
+    if (!passwordEnabled && !oidcConfigured) {
       return "cannot_remove_last_login_method";
     }
   }

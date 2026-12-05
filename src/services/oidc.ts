@@ -1,43 +1,52 @@
 import type { Env } from "../env";
 import { decryptAesGcm, encryptAesGcm } from "../lib/crypto";
 import {
+  consumeEphemeralSetting,
   deleteSetting,
   getSetting,
   setEphemeralSetting,
   setSetting,
-  consumeEphemeralSetting,
 } from "../lib/settings";
 import {
-  hasPauthClientConfig,
+  hasOidcClientConfig,
+  isOidcConfigured,
   isPasskeyConfigured,
   isPasswordLoginEnabled,
-  isPauthConfigured,
 } from "../lib/system-state";
 
-const SETTING_ISSUER = "pauth_issuer";
-const SETTING_CLIENT_ID = "pauth_client_id";
-const SETTING_CLIENT_SECRET = "pauth_client_secret";
-const SETTING_REDIRECT_URI = "pauth_redirect_uri";
-const SETTING_ENABLED = "pauth_enabled";
-const SETTING_BOUND_SUB = "pauth_bound_sub";
-const SETTING_BOUND_ADMIN_ID = "pauth_bound_admin_id";
+/** Current settings keys (OIDC). Legacy `pauth_*` keys are read once for migration. */
+const SETTING_ISSUER = "oidc_issuer";
+const SETTING_CLIENT_ID = "oidc_client_id";
+const SETTING_CLIENT_SECRET = "oidc_client_secret";
+const SETTING_REDIRECT_URI = "oidc_redirect_uri";
+const SETTING_ENABLED = "oidc_enabled";
+const SETTING_BOUND_SUB = "oidc_bound_sub";
+const SETTING_BOUND_ADMIN_ID = "oidc_bound_admin_id";
 
-export const PAUTH_ATTEMPT_COOKIE = "pauth_oidc_attempt";
-const OIDC_STATE_PREFIX = "pauth_oidc_state:";
+const LEGACY_PREFIX = "pauth_";
+
+export const OIDC_ATTEMPT_COOKIE = "oidc_attempt";
+const OIDC_STATE_PREFIX = "oidc_state:";
 const OIDC_STATE_TTL_SECONDS = 600;
 
-export type PauthConfigInput = {
+export type OidcConfigInput = {
   issuer: string;
   clientId: string;
   clientSecret: string;
   redirectUri: string;
 };
 
-export type PauthConfig = {
+export type OidcConfig = {
   issuer: string;
   clientId: string;
   clientSecret: string;
   redirectUri: string;
+};
+
+export type OidcEndpoints = {
+  authorization_endpoint: string;
+  token_endpoint: string;
+  userinfo_endpoint?: string;
 };
 
 type OidcAttemptPayload = {
@@ -46,23 +55,29 @@ type OidcAttemptPayload = {
   adminId?: string;
 };
 
+const discoveryCache = new Map<string, OidcEndpoints>();
+
+/** Test helper: clear in-memory Discovery cache. */
+export function clearOidcDiscoveryCache(): void {
+  discoveryCache.clear();
+}
+
 function normalizeIssuer(issuer: string): string {
   return issuer.replace(/\/+$/, "");
 }
 
-export function pauthAuthorizeUrl(issuer: string): string {
-  return `${normalizeIssuer(issuer)}/api/l2/authorize`;
+async function getSettingMigrated(
+  db: D1Database,
+  key: string
+): Promise<string | null> {
+  const current = await getSetting(db, key);
+  if (current !== null) return current;
+  if (!key.startsWith("oidc_")) return null;
+  const legacy = await getSetting(db, LEGACY_PREFIX + key.slice("oidc_".length));
+  return legacy;
 }
 
-export function pauthTokenUrl(issuer: string): string {
-  return `${normalizeIssuer(issuer)}/api/l2/token`;
-}
-
-export function pauthUserinfoUrl(issuer: string): string {
-  return `${normalizeIssuer(issuer)}/api/l2/userinfo`;
-}
-
-export function pauthAttemptCookieOptions() {
+export function oidcAttemptCookieOptions() {
   return {
     httpOnly: true,
     secure: true,
@@ -72,7 +87,7 @@ export function pauthAttemptCookieOptions() {
   };
 }
 
-/** Decode JWT payload claims without signature verification (opaque trust after token exchange). */
+/** Decode JWT payload claims without signature verification (trust after token exchange). */
 export function decodeJwtPayload(
   jwt: string
 ): Record<string, unknown> | null {
@@ -88,35 +103,101 @@ export function decodeJwtPayload(
   }
 }
 
-export async function savePauthConfig(
+/**
+ * Standard OIDC Discovery (RFC 8414 / OpenID Connect Discovery 1.0).
+ * GET {issuer}/.well-known/openid-configuration
+ */
+export async function discoverOidcEndpoints(
+  issuer: string
+): Promise<OidcEndpoints> {
+  const normalized = normalizeIssuer(issuer);
+  const cached = discoveryCache.get(normalized);
+  if (cached) return cached;
+
+  const discoveryUrl = `${normalized}/.well-known/openid-configuration`;
+  let res: Response;
+  try {
+    res = await fetch(discoveryUrl, {
+      headers: { Accept: "application/json" },
+    });
+  } catch {
+    throw new Error("discovery_failed");
+  }
+  if (!res.ok) {
+    throw new Error("discovery_failed");
+  }
+
+  let doc: Record<string, unknown>;
+  try {
+    doc = (await res.json()) as Record<string, unknown>;
+  } catch {
+    throw new Error("discovery_invalid");
+  }
+
+  const authorization_endpoint =
+    typeof doc.authorization_endpoint === "string"
+      ? doc.authorization_endpoint
+      : "";
+  const token_endpoint =
+    typeof doc.token_endpoint === "string" ? doc.token_endpoint : "";
+  if (!authorization_endpoint || !token_endpoint) {
+    throw new Error("discovery_invalid");
+  }
+
+  const endpoints: OidcEndpoints = {
+    authorization_endpoint,
+    token_endpoint,
+    userinfo_endpoint:
+      typeof doc.userinfo_endpoint === "string"
+        ? doc.userinfo_endpoint
+        : undefined,
+  };
+  discoveryCache.set(normalized, endpoints);
+  return endpoints;
+}
+
+export async function saveOidcConfig(
   env: Env,
-  input: PauthConfigInput
+  input: OidcConfigInput
 ): Promise<void> {
   const issuer = normalizeIssuer(input.issuer.trim());
   const clientId = input.clientId.trim();
   const clientSecret = input.clientSecret;
   const redirectUri = input.redirectUri.trim();
   if (!issuer || !clientId || !clientSecret || !redirectUri) {
-    throw new Error("incomplete_pauth_config");
+    throw new Error("incomplete_oidc_config");
   }
+
+  // Validate standard discovery before persisting.
+  await discoverOidcEndpoints(issuer);
 
   const secretEnc = await encryptAesGcm(env.TOKEN_ENC_KEY, clientSecret);
   await setSetting(env.DB, SETTING_ISSUER, issuer);
   await setSetting(env.DB, SETTING_CLIENT_ID, clientId);
   await setSetting(env.DB, SETTING_CLIENT_SECRET, secretEnc);
   await setSetting(env.DB, SETTING_REDIRECT_URI, redirectUri);
-  // Do NOT set pauth_enabled here — only after a successful in-app bind.
+
+  // Drop legacy keys if present.
+  for (const suffix of [
+    "issuer",
+    "client_id",
+    "client_secret",
+    "redirect_uri",
+  ]) {
+    await deleteSetting(env.DB, LEGACY_PREFIX + suffix);
+  }
+  // Do NOT set oidc_enabled here — only after a successful in-app bind.
 }
 
 /** Client credentials only (may exist before identity bind / enable). */
-export async function loadPauthCredentials(
+export async function loadOidcCredentials(
   env: Env
-): Promise<PauthConfig | null> {
+): Promise<OidcConfig | null> {
   const [issuer, clientId, secretEnc, redirectUri] = await Promise.all([
-    getSetting(env.DB, SETTING_ISSUER),
-    getSetting(env.DB, SETTING_CLIENT_ID),
-    getSetting(env.DB, SETTING_CLIENT_SECRET),
-    getSetting(env.DB, SETTING_REDIRECT_URI),
+    getSettingMigrated(env.DB, SETTING_ISSUER),
+    getSettingMigrated(env.DB, SETTING_CLIENT_ID),
+    getSettingMigrated(env.DB, SETTING_CLIENT_SECRET),
+    getSettingMigrated(env.DB, SETTING_REDIRECT_URI),
   ]);
   if (!issuer || !clientId || !secretEnc || !redirectUri) {
     return null;
@@ -125,19 +206,19 @@ export async function loadPauthCredentials(
   return { issuer, clientId, clientSecret, redirectUri };
 }
 
-/** Login-ready config: credentials + enabled flag. */
-export async function loadPauthConfig(env: Env): Promise<PauthConfig | null> {
-  if (!(await isPauthConfigured(env.DB))) {
+/** Login-ready config: credentials + enabled bind. */
+export async function loadOidcConfig(env: Env): Promise<OidcConfig | null> {
+  if (!(await isOidcConfigured(env.DB))) {
     return null;
   }
-  return loadPauthCredentials(env);
+  return loadOidcCredentials(env);
 }
 
-export async function clearPauthConfig(
+export async function clearOidcConfig(
   db: D1Database
 ): Promise<"ok" | "cannot_remove_last_login_method" | "not_configured"> {
-  const clientConfigured = await hasPauthClientConfig(db);
-  const enabled = await isPauthConfigured(db);
+  const clientConfigured = await hasOidcClientConfig(db);
+  const enabled = await isOidcConfigured(db);
   if (!clientConfigured && !enabled) {
     return "not_configured";
   }
@@ -152,13 +233,18 @@ export async function clearPauthConfig(
     }
   }
 
-  await deleteSetting(db, SETTING_ENABLED);
-  await deleteSetting(db, SETTING_BOUND_SUB);
-  await deleteSetting(db, SETTING_BOUND_ADMIN_ID);
-  await deleteSetting(db, SETTING_ISSUER);
-  await deleteSetting(db, SETTING_CLIENT_ID);
-  await deleteSetting(db, SETTING_CLIENT_SECRET);
-  await deleteSetting(db, SETTING_REDIRECT_URI);
+  for (const key of [
+    SETTING_ENABLED,
+    SETTING_BOUND_SUB,
+    SETTING_BOUND_ADMIN_ID,
+    SETTING_ISSUER,
+    SETTING_CLIENT_ID,
+    SETTING_CLIENT_SECRET,
+    SETTING_REDIRECT_URI,
+  ]) {
+    await deleteSetting(db, key);
+    await deleteSetting(db, LEGACY_PREFIX + key.slice("oidc_".length));
+  }
   return "ok";
 }
 
@@ -200,15 +286,29 @@ async function consumeOidcAttempt(
   }
 }
 
-export async function beginPauthLogin(
+async function buildAuthorizeRedirect(
+  config: OidcConfig,
+  oauthState: string
+): Promise<string> {
+  const endpoints = await discoverOidcEndpoints(config.issuer);
+  const url = new URL(endpoints.authorization_endpoint);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", config.clientId);
+  url.searchParams.set("redirect_uri", config.redirectUri);
+  url.searchParams.set("scope", "openid");
+  url.searchParams.set("state", oauthState);
+  return url.toString();
+}
+
+export async function beginOidcLogin(
   env: Env
 ): Promise<
   | { ok: true; url: string; attemptId: string }
   | { ok: false; error: string }
 > {
-  const config = await loadPauthConfig(env);
+  const config = await loadOidcConfig(env);
   if (!config) {
-    return { ok: false, error: "pauth_not_configured" };
+    return { ok: false, error: "oidc_not_configured" };
   }
 
   const oauthState = crypto.randomUUID();
@@ -217,25 +317,24 @@ export async function beginPauthLogin(
     mode: "login",
   });
 
-  const url = new URL(pauthAuthorizeUrl(config.issuer));
-  url.searchParams.set("response_type", "code");
-  url.searchParams.set("client_id", config.clientId);
-  url.searchParams.set("redirect_uri", config.redirectUri);
-  url.searchParams.set("scope", "openid");
-  url.searchParams.set("state", oauthState);
-  return { ok: true, url: url.toString(), attemptId };
+  try {
+    const url = await buildAuthorizeRedirect(config, oauthState);
+    return { ok: true, url, attemptId };
+  } catch {
+    return { ok: false, error: "discovery_failed" };
+  }
 }
 
-export async function beginPauthBind(
+export async function beginOidcBind(
   env: Env,
   adminId: string
 ): Promise<
   | { ok: true; url: string; attemptId: string }
   | { ok: false; error: string }
 > {
-  const config = await loadPauthCredentials(env);
+  const config = await loadOidcCredentials(env);
   if (!config) {
-    return { ok: false, error: "pauth_client_not_configured" };
+    return { ok: false, error: "oidc_client_not_configured" };
   }
 
   const oauthState = crypto.randomUUID();
@@ -245,17 +344,16 @@ export async function beginPauthBind(
     adminId,
   });
 
-  const url = new URL(pauthAuthorizeUrl(config.issuer));
-  url.searchParams.set("response_type", "code");
-  url.searchParams.set("client_id", config.clientId);
-  url.searchParams.set("redirect_uri", config.redirectUri);
-  url.searchParams.set("scope", "openid");
-  url.searchParams.set("state", oauthState);
-  return { ok: true, url: url.toString(), attemptId };
+  try {
+    const url = await buildAuthorizeRedirect(config, oauthState);
+    return { ok: true, url, attemptId };
+  } catch {
+    return { ok: false, error: "discovery_failed" };
+  }
 }
 
 async function resolveSubFromTokenResponse(
-  config: PauthConfig,
+  config: OidcConfig,
   json: { access_token?: string; id_token?: string }
 ): Promise<string | null> {
   if (typeof json.id_token === "string" && json.id_token) {
@@ -267,14 +365,15 @@ async function resolveSubFromTokenResponse(
 
   if (!json.access_token) return null;
 
-  // Opaque access_token: try userinfo. Also try decoding if it happens to be a JWT.
   const asJwt = decodeJwtPayload(json.access_token);
   if (asJwt && typeof asJwt.sub === "string" && asJwt.sub) {
     return asJwt.sub;
   }
 
   try {
-    const res = await fetch(pauthUserinfoUrl(config.issuer), {
+    const endpoints = await discoverOidcEndpoints(config.issuer);
+    if (!endpoints.userinfo_endpoint) return null;
+    const res = await fetch(endpoints.userinfo_endpoint, {
       headers: { Authorization: `Bearer ${json.access_token}` },
     });
     if (!res.ok) return null;
@@ -286,7 +385,7 @@ async function resolveSubFromTokenResponse(
   return null;
 }
 
-export async function completePauthCallback(
+export async function completeOidcCallback(
   env: Env,
   code: string,
   state: string,
@@ -300,9 +399,16 @@ export async function completePauthCallback(
     return { ok: false, error: "invalid_state" };
   }
 
-  const config = await loadPauthCredentials(env);
+  const config = await loadOidcCredentials(env);
   if (!config) {
-    return { ok: false, error: "pauth_not_configured" };
+    return { ok: false, error: "oidc_not_configured" };
+  }
+
+  let endpoints: OidcEndpoints;
+  try {
+    endpoints = await discoverOidcEndpoints(config.issuer);
+  } catch {
+    return { ok: false, error: "discovery_failed" };
   }
 
   const body = new URLSearchParams({
@@ -315,7 +421,7 @@ export async function completePauthCallback(
 
   let tokenRes: Response;
   try {
-    tokenRes = await fetch(pauthTokenUrl(config.issuer), {
+    tokenRes = await fetch(endpoints.token_endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body,
@@ -354,19 +460,22 @@ export async function completePauthCallback(
     await setSetting(env.DB, SETTING_BOUND_SUB, sub);
     await setSetting(env.DB, SETTING_BOUND_ADMIN_ID, attempt.adminId);
     await setSetting(env.DB, SETTING_ENABLED, "true");
+    // Clear legacy enable/bind keys
+    await deleteSetting(env.DB, "pauth_enabled");
+    await deleteSetting(env.DB, "pauth_bound_sub");
+    await deleteSetting(env.DB, "pauth_bound_admin_id");
     return { ok: true, mode: "bind", adminId: attempt.adminId };
   }
 
-  // Login: sub must match the in-app binding (spec §4.4).
   const [boundSub, boundAdminId] = await Promise.all([
-    getSetting(env.DB, SETTING_BOUND_SUB),
-    getSetting(env.DB, SETTING_BOUND_ADMIN_ID),
+    getSettingMigrated(env.DB, SETTING_BOUND_SUB),
+    getSettingMigrated(env.DB, SETTING_BOUND_ADMIN_ID),
   ]);
   if (!boundSub || !boundAdminId || boundSub !== sub) {
     return { ok: false, error: "sub_not_bound" };
   }
-  if (!(await isPauthConfigured(env.DB))) {
-    return { ok: false, error: "pauth_not_configured" };
+  if (!(await isOidcConfigured(env.DB))) {
+    return { ok: false, error: "oidc_not_configured" };
   }
 
   return { ok: true, mode: "login", adminId: boundAdminId };

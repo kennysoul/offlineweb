@@ -11,9 +11,9 @@
 - **边缘无服务器架构**：基于 Cloudflare Workers 计算与 Cloudflare D1 关系型数据库，低延迟、免维护 VPS。
 - **高等级安全凭证代持**：115 账号 Cookie、API Token 及外部身份密钥全部采用 AES-GCM 算法在数据库中加密静态持久化，出站调用统一伪装官方客户端特征。
 - **双层权限与目录隔离模型**：
-  - **管理端**：支持初始化向导、密码、Passkey（WebAuthn）与可选外部身份服务（pauth）。管理 115 Cookie 状态、系统安全策略、API 用户及目录绑定。
+  - **管理端**：支持初始化向导、密码、Passkey（WebAuthn）与可选标准 OIDC 身份源。管理 115 Cookie 状态、系统安全策略、API 用户及目录绑定。
   - **API 端**：普通用户或第三方工具（如 Tampermonkey 脚本、下载器自动化插件）仅通过 HTTP Bearer Token 提交任务，无管理界面权限，系统严格强制其任务写入预设的 115 目录（CID）。
-- **多登录方式**：支持生物识别 Passkey 免密登录；支持接入基于 OIDC 协议的 pauth（须在本站完成身份绑定）；Setup 密码最短 8 位；在配置好至少一种备用登录方式后，支持彻底停用密码登录。生产环境建议在 Cloudflare 侧为登录相关路径配置 Rate Limiting（本应用未内置防爆破限流）。
+- **多登录方式**：支持生物识别 Passkey 免密登录；支持任意兼容 OpenID Connect Discovery 的 IdP（须在本站完成身份绑定）；Setup 密码最短 8 位；在配置好至少一种备用登录方式后，支持彻底停用密码登录。生产环境建议在 Cloudflare 侧为登录相关路径配置 Rate Limiting（本应用未内置防爆破限流）。
 - **公开仓库零泄露**：预置配置文件仅包含占位域名（`offline.example.com` / `auth.example.com`）与零 UUID，所有敏感配置与密钥均通过本地环境变量文件或 Workers Secrets 注入。
 
 ---
@@ -194,23 +194,22 @@ npx wrangler deploy --config wrangler.local.jsonc
 - 浏览器将调起系统生物识别或硬件安全密钥（如 Touch ID、Face ID、Windows Hello、YubiKey）。
 - 注册成功后，管理员在登录页可直接点击「Passkey 快速登录」进行免密身份验证。
 
-### 2. 对接 pauth 外部身份源
+### 2. 对接标准 OIDC 身份源
 
-offlineweb 支持对接独立的外部身份验证服务（如 pauth）：
+offlineweb 支持任意兼容 [OpenID Connect Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html) 的 IdP（保存 Issuer 时会拉取 `/.well-known/openid-configuration` 解析授权/换票端点）：
 
-- 在安全设置中填写以下 OIDC 配置：
-  - **Issuer 基础地址**：例如 `https://auth.example.com`
-  - **Client ID**：在 pauth 处申请的客户端标识
-  - **Client Secret**：在 pauth 处生成的客户端密钥（静态加密存储）
+- 在安全设置中填写：
+  - **Issuer**：例如 `https://auth.example.com`（须提供标准 Discovery 文档）
+  - **Client ID** / **Client Secret**：在 IdP 处申请（Secret 静态加密存储）
   - **Redirect URI**：固定填写为 `https://offline.example.com/auth/callback`
-- 保存客户端配置后，须在已登录的管理会话中点击「绑定身份」：完成 OIDC 回调后本站会存储该 pauth `sub` 并启用登录。仅匹配已绑定 `sub` 的回调才会建立本站管理员 Session（不会把任意成功换票映射为管理员）。
-- 绑定成功后，登录页才会出现「使用 pauth 登录」选项。
+- 保存客户端配置后，须在已登录的管理会话中点击「绑定身份」：完成 OIDC 回调后本站会存储该 IdP `sub` 并启用登录。仅匹配已绑定 `sub` 的回调才会建立本站管理员 Session（不会把任意成功换票映射为管理员）。
+- 绑定成功后，登录页才会出现「使用 OIDC 登录」选项。
 
 ### 3. 停用密码登录
 
-- 当系统已绑定 **至少一种** 非密码登录方式（Passkey 或 pauth）时，管理员可以在设置中将「密码登录」开关切换为关闭状态。
+- 当系统已绑定 **至少一种** 非密码登录方式（Passkey 或 OIDC）时，管理员可以在设置中将「密码登录」开关切换为关闭状态。
 - 关闭后，登录界面将隐藏密码输入框并拒绝一切密码登录请求。
-- **防锁死保护**：若未绑定任何 Passkey 或 pauth，系统强制禁止关闭密码登录。
+- **防锁死保护**：若未绑定任何 Passkey 或 OIDC，系统强制禁止关闭密码登录。
 - Setup 要求密码至少 8 位。应用本身不做登录防爆破限流；若公网暴露，请在 Cloudflare 为 `/admin/api/login/*` 等路径配置 Rate Limiting。
 
 ---
@@ -294,7 +293,7 @@ curl -X POST "https://offline.example.com/api/v1/tasks/torrent" \
 如果将 offlineweb 部署在自建 VPS 或自建反向代理网关（例如使用 Authelia / Authentik 等配置了 `forward_auth` 的前置 Caddy 服务器）之后：
 
 - **关键规则**：必须将所有以 `/api*` 开头的路由规则设置为 **直接放行（Bypass）**。因为 Tampermonkey 脚本或自动化下载插件使用 Bearer Token 直连，若网关拦截并返回重定向 HTML 登录页，会导致 API 调用中断。
-- **管理界面**：网页端流量由 offlineweb 内置的独立 Setup / 密码 / Passkey / pauth 体系鉴权，无需在前置网关层做双重认证重定向。
+- **管理界面**：网页端流量由 offlineweb 内置的独立 Setup / 密码 / Passkey / OIDC 体系鉴权，无需在前置网关层做双重认证重定向。
 
 参考配置文件模板：[`docs/caddy-api-bypass.example.caddy`](docs/caddy-api-bypass.example.caddy)
 

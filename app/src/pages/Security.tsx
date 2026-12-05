@@ -98,17 +98,19 @@ export default function Security({ state, onStateChange }: Props) {
     }
   }
 
-  async function savePauth(e: FormEvent) {
+  async function saveOidc(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError("");
     setMsg("");
     try {
-      await api("/admin/api/security/pauth", {
+      await api("/admin/api/security/oidc", {
         method: "PUT",
         body: JSON.stringify({ issuer, clientId, clientSecret, redirectUri }),
       });
-      setMsg("pauth 客户端配置已保存；请点击「绑定身份」完成管理员绑定后才会启用登录。");
+      setMsg(
+        "OIDC 客户端配置已保存；请点击「绑定身份」完成管理员绑定后才会启用登录。"
+      );
       onStateChange();
     } catch (err) {
       setError(errMsg(err));
@@ -117,17 +119,17 @@ export default function Security({ state, onStateChange }: Props) {
     }
   }
 
-  function bindPauth() {
-    window.location.href = "/admin/api/security/pauth/bind";
+  function bindOidc() {
+    window.location.href = "/admin/api/security/oidc/bind";
   }
 
-  async function clearPauth() {
+  async function clearOidc() {
     setBusy(true);
     setError("");
     setMsg("");
     try {
-      await api("/admin/api/security/pauth", { method: "DELETE" });
-      setMsg("pauth 已断开");
+      await api("/admin/api/security/oidc", { method: "DELETE" });
+      setMsg("OIDC 已断开");
       onStateChange();
     } catch (err) {
       setError(errMsg(err));
@@ -142,7 +144,7 @@ export default function Security({ state, onStateChange }: Props) {
         <h2>密码登录</h2>
         <p className="muted">
           当前：{state.passwordLoginEnabled ? "已启用" : "已关闭"}。关闭前须已绑定
-          Passkey 或 pauth。
+          Passkey 或 OIDC。
         </p>
         <div className="row">
           <button
@@ -161,7 +163,7 @@ export default function Security({ state, onStateChange }: Props) {
             关闭
           </button>
         </div>
-        <p className="muted">改密接口尚未提供；请用 Passkey / pauth 作为备用登录。</p>
+        <p className="muted">改密接口尚未提供；请用 Passkey / OIDC 作为备用登录。</p>
       </section>
 
       <section className="panel">
@@ -211,18 +213,19 @@ export default function Security({ state, onStateChange }: Props) {
       </section>
 
       <section className="panel">
-        <h2>pauth</h2>
+        <h2>OIDC</h2>
         <p className="muted">
           状态：
-          {state.pauthConfigured
+          {state.oidcConfigured
             ? "已绑定（可用于登录）"
-            : state.pauthClientConfigured
+            : state.oidcClientConfigured
               ? "客户端已保存，尚未绑定身份"
               : "未配置"}
-          。Issuer 示例用 <code>auth.example.com</code>。须在本站完成身份绑定，不会自动映射任意
-          pauth 用户为管理员。
+          。填写标准 OIDC Issuer（本站会拉取{" "}
+          <code>/.well-known/openid-configuration</code>
+          ）。须在本站完成身份绑定，不会自动映射任意 IdP 用户为管理员。
         </p>
-        <form className="stack" onSubmit={savePauth}>
+        <form className="stack" onSubmit={saveOidc}>
           <label>
             Issuer
             <input value={issuer} onChange={(e) => setIssuer(e.target.value)} required />
@@ -250,23 +253,23 @@ export default function Security({ state, onStateChange }: Props) {
           </label>
           <div className="row">
             <button type="submit" disabled={busy}>
-              保存 pauth
+              保存 OIDC
             </button>
             <button
               type="button"
               className="secondary"
-              disabled={busy || !state.pauthClientConfigured}
-              onClick={bindPauth}
+              disabled={busy || !state.oidcClientConfigured}
+              onClick={bindOidc}
             >
               绑定身份
             </button>
             <button
               type="button"
               className="secondary"
-              disabled={busy || (!state.pauthConfigured && !state.pauthClientConfigured)}
-              onClick={() => void clearPauth()}
+              disabled={busy || (!state.oidcConfigured && !state.oidcClientConfigured)}
+              onClick={() => void clearOidc()}
             >
-              断开 pauth
+              断开 OIDC
             </button>
           </div>
         </form>
