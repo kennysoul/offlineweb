@@ -66,10 +66,11 @@ apiV1.post("/api/v1/tasks", requireApiToken, async (c) => {
     return c.json({ error: "url_required" }, 400);
   }
 
-  // Force bound CID; ignore any client savepath / path_id / wp_path_id.
+  // Bound CID only; ignore client savepath / path_id / wp_path_id.
+  // Empty bound path_id → omit wp_path_id so 115 uses default「云下载」.
   const result = await addTaskUrl(c.env, {
     url,
-    wp_path_id: user.path_id,
+    ...(user.path_id ? { wp_path_id: user.path_id } : {}),
   });
   const mapped = mapAddResult(result);
   return c.json(mapped.body, mapped.status);
@@ -97,7 +98,7 @@ apiV1.post("/api/v1/tasks/torrent", requireApiToken, async (c) => {
 
   const result = await addTaskUrl(c.env, {
     url: magnet,
-    wp_path_id: user.path_id,
+    ...(user.path_id ? { wp_path_id: user.path_id } : {}),
   });
   const mapped = mapAddResult(result);
   return c.json(mapped.body, mapped.status);

@@ -226,6 +226,65 @@ describe("API users and /api/v1", () => {
     expect(body).not.toHaveProperty("token");
   });
 
+  it("empty path_id is allowed; tasks omit wp_path_id (115 default 云下载)", async () => {
+    const e = testEnv();
+    await setupAdmin(e);
+    const cookie = await sessionCookie(e);
+
+    const createRes = await app.request(
+      "/admin/api/users",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `admin_session=${cookie}`,
+        },
+        body: JSON.stringify({ name: "default-path", path_id: "" }),
+      },
+      e
+    );
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { id: string; path_id: string };
+    expect(created.path_id).toBe("");
+
+    const tokenRes = await app.request(
+      `/admin/api/users/${created.id}/token`,
+      {
+        method: "POST",
+        headers: { Cookie: `admin_session=${cookie}` },
+      },
+      e
+    );
+    const { token } = (await tokenRes.json()) as { token: string };
+    await save115Cookies(e, {
+      UID: "1234567_D1_100",
+      CID: "cid",
+      SEID: "seid",
+    });
+
+    mockSpaceAndAdd((body) => {
+      expect(body).not.toContain("wp_path_id=");
+      expect(body).not.toContain("savepath=");
+    });
+
+    const res = await app.request(
+      "/api/v1/tasks",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          url: "magnet:?xt=urn:btih:defaultpath",
+          path_id: "client-should-ignore",
+        }),
+      },
+      e
+    );
+    expect(res.status).toBe(200);
+  });
+
   it("POST /api/v1/tasks forces wp_path_id and ignores client savepath/path_id", async () => {
     const e = testEnv();
     await setupAdmin(e);

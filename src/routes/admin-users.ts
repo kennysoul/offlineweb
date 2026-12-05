@@ -47,9 +47,10 @@ adminUsers.post("/admin/api/users", requireAdmin, async (c) => {
     return c.json({ error: "invalid_json" }, 400);
   }
   const name = body.name?.trim() ?? "";
+  // Empty path_id = omit wp_path_id on submit → 115 official default「云下载」.
   const pathId = body.path_id?.trim() ?? "";
-  if (!name || !pathId) {
-    return c.json({ error: "name_and_path_id_required" }, 400);
+  if (!name) {
+    return c.json({ error: "name_required" }, 400);
   }
 
   const id = crypto.randomUUID();
@@ -107,8 +108,8 @@ adminUsers.patch("/admin/api/users/:id", requireAdmin, async (c) => {
         : 0
       : existing.enabled;
 
-  if (!name || !pathId) {
-    return c.json({ error: "name_and_path_id_required" }, 400);
+  if (!name) {
+    return c.json({ error: "name_required" }, 400);
   }
 
   const now = Math.floor(Date.now() / 1000);

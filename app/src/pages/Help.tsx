@@ -7,8 +7,9 @@ export default function HelpPage() {
       <section className="panel">
         <h2>API 说明</h2>
         <p className="muted">
-          对外接口前缀 <code>/api/v1</code>，使用 Bearer Token。路径强制为该 API
-          用户绑定的 <code>path_id</code>，客户端不可覆盖。示例主机一律{" "}
+          对外接口前缀 <code>/api/v1</code>，使用 Bearer Token。若用户绑定了{" "}
+          <code>path_id</code> 则强制写入该 CID；留空则不传路径，由 115
+          落到官方默认「云下载」。客户端不可覆盖路径。示例主机一律{" "}
           <code>offline.example.com</code>。
         </p>
         <ul className="muted">

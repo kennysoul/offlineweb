@@ -114,13 +114,17 @@ export default function UsersPage() {
             <input value={name} onChange={(e) => setName(e.target.value)} required />
           </label>
           <label>
-            path_id（CID）
+            path_id（CID，可选）
             <input
               value={pathId}
               onChange={(e) => setPathId(e.target.value)}
-              required
+              placeholder="留空 = 115 默认「云下载」"
             />
           </label>
+          <p className="muted">
+            留空时不强制目录，115 会落到官方默认「云下载」；填写 CID
+            则该用户任务一律写入该目录。
+          </p>
           <button type="submit" disabled={busy}>
             创建
           </button>
@@ -147,7 +151,7 @@ export default function UsersPage() {
                 <tr key={u.id}>
                   <td>{u.name}</td>
                   <td>
-                    <code>{u.path_id}</code>
+                    <code>{u.path_id || "（云下载）"}</code>
                   </td>
                   <td>{u.enabled ? "启用" : "停用"}</td>
                   <td>
