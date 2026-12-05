@@ -1,36 +1,51 @@
-type BValue = number | Uint8Array | BValue[] | BDict;
-type BDict = { [key: string]: BValue };
-
+/** Minimal bencode scanner: locate raw `info` value bytes (BEP3 info-hash). */
 class BencodeReader {
-  private readonly buf: Uint8Array;
-  private i = 0;
+  readonly buf: Uint8Array;
+  i = 0;
 
   constructor(buf: Uint8Array) {
     this.buf = buf;
   }
 
-  read(): BValue {
+  /** Skip one complete bencode value; advances `i`. */
+  skipValue(): void {
     if (this.i >= this.buf.length) throw new Error("Unexpected end of bencode");
     const c = this.buf[this.i];
-    if (c === 0x69) return this.readInt(); // i
-    if (c === 0x6c) return this.readList(); // l
-    if (c === 0x64) return this.readDict(); // d
-    if (c >= 0x30 && c <= 0x39) return this.readBytes();
+    if (c === 0x69) {
+      // integer: i…e
+      this.i++;
+      while (this.i < this.buf.length && this.buf[this.i] !== 0x65) this.i++;
+      if (this.i >= this.buf.length) throw new Error("Unterminated integer");
+      this.i++;
+      return;
+    }
+    if (c === 0x6c) {
+      // list: l…e
+      this.i++;
+      while (this.i < this.buf.length && this.buf[this.i] !== 0x65) this.skipValue();
+      if (this.i >= this.buf.length) throw new Error("Unterminated list");
+      this.i++;
+      return;
+    }
+    if (c === 0x64) {
+      // dict: d…e
+      this.i++;
+      while (this.i < this.buf.length && this.buf[this.i] !== 0x65) {
+        this.readBytes();
+        this.skipValue();
+      }
+      if (this.i >= this.buf.length) throw new Error("Unterminated dict");
+      this.i++;
+      return;
+    }
+    if (c >= 0x30 && c <= 0x39) {
+      this.readBytes();
+      return;
+    }
     throw new Error(`Invalid bencode at ${this.i}`);
   }
 
-  private readInt(): number {
-    this.i++; // skip 'i'
-    const start = this.i;
-    while (this.i < this.buf.length && this.buf[this.i] !== 0x65) this.i++;
-    if (this.i >= this.buf.length) throw new Error("Unterminated integer");
-    const n = Number(new TextDecoder().decode(this.buf.subarray(start, this.i)));
-    if (!Number.isInteger(n)) throw new Error("Invalid integer");
-    this.i++; // skip 'e'
-    return n;
-  }
-
-  private readBytes(): Uint8Array {
+  readBytes(): Uint8Array {
     const start = this.i;
     while (this.i < this.buf.length && this.buf[this.i] !== 0x3a) this.i++;
     if (this.i >= this.buf.length) throw new Error("Unterminated string length");
@@ -43,68 +58,6 @@ class BencodeReader {
     this.i = end;
     return bytes;
   }
-
-  private readList(): BValue[] {
-    this.i++; // skip 'l'
-    const list: BValue[] = [];
-    while (this.i < this.buf.length && this.buf[this.i] !== 0x65) {
-      list.push(this.read());
-    }
-    if (this.i >= this.buf.length) throw new Error("Unterminated list");
-    this.i++; // skip 'e'
-    return list;
-  }
-
-  private readDict(): BDict {
-    this.i++; // skip 'd'
-    const dict: BDict = {};
-    while (this.i < this.buf.length && this.buf[this.i] !== 0x65) {
-      const keyBytes = this.readBytes();
-      const key = new TextDecoder().decode(keyBytes);
-      dict[key] = this.read();
-    }
-    if (this.i >= this.buf.length) throw new Error("Unterminated dict");
-    this.i++; // skip 'e'
-    return dict;
-  }
-}
-
-function encode(val: BValue): Uint8Array {
-  if (typeof val === "number") {
-    return new TextEncoder().encode(`i${val}e`);
-  }
-  if (val instanceof Uint8Array) {
-    const prefix = new TextEncoder().encode(`${val.length}:`);
-    const out = new Uint8Array(prefix.length + val.length);
-    out.set(prefix, 0);
-    out.set(val, prefix.length);
-    return out;
-  }
-  if (Array.isArray(val)) {
-    const parts: Uint8Array[] = [new TextEncoder().encode("l")];
-    for (const item of val) parts.push(encode(item));
-    parts.push(new TextEncoder().encode("e"));
-    return concat(parts);
-  }
-  const keys = Object.keys(val).sort();
-  const parts: Uint8Array[] = [new TextEncoder().encode("d")];
-  for (const k of keys) {
-    parts.push(encode(new TextEncoder().encode(k)));
-    parts.push(encode(val[k]));
-  }
-  parts.push(new TextEncoder().encode("e"));
-  return concat(parts);
-}
-
-function concat(parts: Uint8Array[]): Uint8Array {
-  const len = parts.reduce((n, p) => n + p.length, 0);
-  const out = new Uint8Array(len);
-  let o = 0;
-  for (const p of parts) {
-    out.set(p, o);
-    o += p.length;
-  }
-  return out;
 }
 
 function toHex(bytes: ArrayBuffer): string {
@@ -113,26 +66,39 @@ function toHex(bytes: ArrayBuffer): string {
     .join("");
 }
 
-/**
- * Decode torrent bytes, re-encode the info dict, SHA-1 → magnet info-hash.
- * Does not upload to 115.
- */
-export async function torrentToMagnet(buf: ArrayBuffer): Promise<string> {
-  const root = new BencodeReader(new Uint8Array(buf)).read();
-  if (typeof root !== "object" || root === null || Array.isArray(root) || root instanceof Uint8Array) {
+/** Walk root dict; return raw byte range of the `info` value (inclusive start, exclusive end). */
+function findInfoRawSlice(buf: Uint8Array): Uint8Array {
+  if (buf.length === 0 || buf[0] !== 0x64) {
     throw new Error("Torrent root must be a dict");
   }
-  const info = (root as BDict).info;
-  if (
-    info === undefined ||
-    typeof info !== "object" ||
-    info === null ||
-    Array.isArray(info) ||
-    info instanceof Uint8Array
-  ) {
-    throw new Error("Torrent missing info dict");
+  const r = new BencodeReader(buf);
+  r.i++; // enter root 'd'
+
+  let infoStart = -1;
+  let infoEnd = -1;
+
+  while (r.i < buf.length && buf[r.i] !== 0x65) {
+    const key = new TextDecoder().decode(r.readBytes());
+    const start = r.i;
+    r.skipValue();
+    const end = r.i;
+    if (key === "info") {
+      if (buf[start] !== 0x64) throw new Error("Torrent missing info dict");
+      infoStart = start;
+      infoEnd = end;
+    }
   }
-  const infoBytes = encode(info as BDict);
+
+  if (infoStart < 0) throw new Error("Torrent missing info dict");
+  return buf.subarray(infoStart, infoEnd);
+}
+
+/**
+ * SHA-1 the raw `info` dict bytes in a torrent (BEP3) → magnet info-hash.
+ * Does not re-encode; does not upload to 115.
+ */
+export async function torrentToMagnet(buf: ArrayBuffer): Promise<string> {
+  const infoBytes = findInfoRawSlice(new Uint8Array(buf));
   const hash = await crypto.subtle.digest("SHA-1", infoBytes);
   return `magnet:?xt=urn:btih:${toHex(hash)}`;
 }
