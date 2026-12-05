@@ -1,0 +1,43 @@
+# Caddy 示例配置：/api* 路径放行（免前置认证网关）
+#
+# 适用场景：
+# 当 offlineweb 部署在 Caddy 反向代理或带有前置网关（如 Authelia / Authentik / forward_auth）之后时：
+# 1. 外部工具（如 Tampermonkey 脚本、自动化下载脚本）调用 /api/v1/* 接口时携带 Bearer Token；
+#    若前置网关拦截这些请求并重定向到 HTML 登录页，会导致 API 调用失败。
+#    因此必须通过 handle /api* 将 API 请求直接透传至后端应用，由 offlineweb 自行校验 API Token。
+# 2. 网页前端与管理端由 offlineweb 原生的管理员认证体系（密码 / Passkey / pauth）保护，
+#    无需在网关层做双重认证重定向。
+#
+# 注意：配置中仅使用示例域名（offline.example.com / auth.example.com），实际部署时请替换为真实域名。
+
+offline.example.com {
+    # 启用传输压缩
+    encode zstd gzip
+
+    # 1. 放行所有 API 路由（/api* 包含 /api/v1/*、/api/system/* 等）：
+    # 直接反向代理给后端服务（Cloudflare Worker 自定义域名或 VPS 本地服务端口），
+    # 绕过任何前置 forward_auth 中间件。
+    @api {
+        path /api*
+    }
+    handle @api {
+        reverse_proxy http://127.0.0.1:8787 {
+            header_up Host {host}
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
+
+    # 2. 前端 SPA 与管理员网页路由：
+    # 如果你在全局启用了 forward_auth，非 /api* 流量可按需配置认证；
+    # 但更推荐直接交由 offlineweb 原生的 Setup / 密码 / Passkey / pauth 体系处理：
+    handle {
+        reverse_proxy http://127.0.0.1:8787 {
+            header_up Host {host}
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
+}

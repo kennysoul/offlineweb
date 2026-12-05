@@ -2,71 +2,304 @@
 
 基于 Cloudflare Workers + Hono 的 115 离线下载管理服务。
 
-## 特性
+提供轻量化的边缘计算架构，由服务端统一代持 115 凭证发起离线下载。普通用户或第三方自动化工具仅需持有专属 API Token，即可安全提交磁力链接或种子文件，由系统自动强制归档至各自独立的 115 目录中。
 
-- **轻量边缘架构**：运行于 Cloudflare Workers 与 D1 数据库。
-- **安全凭证代持**：115 账号 Cookie 与敏感 Token 使用 AES-GCM 加密静态持久化，出站请求统一由 Worker 代持。
-- **双层权限模型**：
-  - **管理端**：支持用户名/密码、Passkey（WebAuthn）与可选外部身份源（pauth），管理 115 Cookie、系统状态、API 用户及其路径配额。
-  - **API 端**：普通用户或第三方工具仅使用 Bearer Token 提交离线下载任务（磁力链接/种子），无网页登录权限，强制写入指定目录。
-- **公开仓库零泄露**：预置配置文件仅包含占位域名（`offline.example.com`）与零 UUID，敏感配置与私有标识通过 `.dev.vars` 及 `wrangler.local.jsonc` 隔离。
+---
 
-## 目录结构
+## 核心特性
+
+- **边缘无服务器架构**：基于 Cloudflare Workers 计算与 Cloudflare D1 关系型数据库，低延迟、免维护 VPS。
+- **高等级安全凭证代持**：115 账号 Cookie、API Token 及外部身份密钥全部采用 AES-GCM 算法在数据库中加密静态持久化，出站调用统一伪装官方客户端特征。
+- **双层权限与目录隔离模型**：
+  - **管理端**：支持初始化向导、密码、Passkey（WebAuthn）与可选外部身份服务（pauth）。管理 115 Cookie 状态、系统安全策略、API 用户及目录绑定。
+  - **API 端**：普通用户或第三方工具（如 Tampermonkey 脚本、下载器自动化插件）仅通过 HTTP Bearer Token 提交任务，无管理界面权限，系统严格强制其任务写入预设的 115 目录（CID）。
+- **多登录方式与防爆破加固**：支持生物识别 Passkey 免密登录；支持接入基于 OIDC 协议的 pauth；在配置好至少一种备用登录方式后，支持彻底停用密码登录。
+- **公开仓库零泄露**：预置配置文件仅包含占位域名（`offline.example.com` / `auth.example.com`）与零 UUID，所有敏感配置与密钥均通过本地环境变量文件或 Workers Secrets 注入。
+
+---
+
+## 项目结构
 
 ```text
 offlineweb/
+├── app/                      # 管理端前端 SPA（React + Vite）
+├── dist/                     # 前端打包输出产物（作为 Workers Static Assets 托管）
 ├── src/
-│   ├── index.ts              # Hono Worker 入口
-│   ├── env.ts                # Worker Bindings / Env 类型定义
-│   ├── lib/                  # 密码哈希、AES-GCM、会话与工具函数
-│   ├── middleware/           # 管理员会话与 API Token 中间件
-│   ├── routes/               # API 与管理端路由
-│   └── services/             # 115 离线接口与扫码服务
+│   ├── index.ts              # Hono Worker 主入口与路由装配
+│   ├── env.ts                # Bindings 与环境变量类型定义
+│   ├── lib/                  # 加密、密码哈希、会话管理、种子解析等工具库
+│   ├── middleware/           # 管理员 Session 校验与 API Bearer Token 鉴权中间件
+│   ├── routes/               # 系统状态、Setup、鉴权、Cookie、用户及任务 API
+│   └── services/             # 115 开放接口封装与二维码扫码状态机
 ├── migrations/               # D1 数据库 SQL 迁移文件
-├── tests/                    # Vitest 测试套件
-├── wrangler.jsonc            # 占位 Worker 配置
-├── wrangler.local.jsonc.example
-├── .dev.vars.example
+├── docs/                     # 架构设计与反向代理示例配置
+├── tests/                    # Vitest 自动化单元与集成测试套件
+├── wrangler.jsonc            # Cloudflare Worker 基础工程配置（占位值）
+├── wrangler.local.jsonc.example # 个人真实配置模板（加入 .gitignore）
+├── .dev.vars.example         # 本地开发 Secrets 示例
 └── README.md
 ```
 
-## 开发与测试
+---
 
-### 准备环境
+## 本地开发与测试
+
+### 1. 依赖安装
 
 ```bash
-# 1. 安装依赖
 npm install
+```
 
-# 2. 复制本地环境配置
+### 2. 配置本地环境变量
+
+复制环境配置文件并填入测试密钥（`.dev.vars` 已被 `.gitignore` 忽略）：
+
+```bash
 cp .dev.vars.example .dev.vars
 cp wrangler.local.jsonc.example wrangler.local.jsonc
+```
 
-# 3. 运行测试
+确保 `.dev.vars` 中包含 32 字符以上的密钥：
+
+```ini
+SESSION_SECRET=example-session-secret-at-least-32-chars-long
+TOKEN_ENC_KEY=example-token-encryption-key-32b
+ORIGIN=https://offline.example.com
+```
+
+### 3. 执行测试
+
+运行全量测试套件（含模拟 D1 数据库与 115 API 接口测试）：
+
+```bash
 npm test
+```
 
-# 4. 启动本地开发服务
+### 4. 启动本地开发服务
+
+```bash
+# 构建前端并启动本地开发 Worker
+npm run build
 npm run dev
 ```
 
-## 部署说明
+---
 
-1. 创建 Cloudflare D1 数据库：
-   ```bash
-   npx wrangler d1 create offlineweb-db
-   ```
-2. 配置 `wrangler.local.jsonc` 中的真实 `database_id` 与绑定路由域名。
-3. 设置生产 Secrets：
-   ```bash
-   npx wrangler secret put SESSION_SECRET
-   npx wrangler secret put TOKEN_ENC_KEY
-   ```
-4. 执行数据库迁移：
-   ```bash
-   npx wrangler d1 migrations apply DB --remote
-   ```
-5. 发布服务：
-   ```bash
-   npx wrangler deploy --config wrangler.local.jsonc
-   ```
-6. 首次访问域名完成初始管理员设置向导（Setup）。
+## Cloudflare Workers 生产部署
+
+### 第一步：创建 Cloudflare D1 数据库
+
+在 Cloudflare 控制台或使用 Wrangler CLI 创建 D1 数据库：
+
+```bash
+npx wrangler d1 create offlineweb-db
+```
+
+执行后会输出类似如下信息：
+```text
+[[d1_databases]]
+binding = "DB"
+database_name = "offlineweb-db"
+database_id = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+```
+
+### 第二步：配置个人部署文件 `wrangler.local.jsonc`
+
+复制模板文件 `wrangler.local.jsonc.example` 为 `wrangler.local.jsonc`，将你的真实 `database_id` 与绑定路由（例如 `offline.example.com`）填入其中：
+
+```jsonc
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "offlineweb",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "offlineweb-db",
+      "database_id": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+    }
+  ],
+  "routes": [
+    {
+      "pattern": "offline.example.com",
+      "custom_domain": true
+    }
+  ]
+}
+```
+
+> **提示**：`wrangler.local.jsonc` 已在 `.gitignore` 中被忽略，请勿将包含真实域名与 UUID 的文件提交至公开代码仓库。
+
+### 第三步：配置生产 Secrets
+
+通过 Wrangler 向 Cloudflare 安全存储注入敏感密钥：
+
+```bash
+# 会话签名密钥（建议为 32 字节以上随机安全字符串）
+npx wrangler secret put SESSION_SECRET
+
+# 凭据 AES-GCM 静态加密主密钥（建议为 32 字节高强度随机字符串）
+npx wrangler secret put TOKEN_ENC_KEY
+```
+
+### 第四步：执行 D1 数据库迁移
+
+初始化数据库表结构（创建管理员表、会话表、设置表、API 用户表等）：
+
+```bash
+npx wrangler d1 migrations apply DB --remote --config wrangler.local.jsonc
+```
+
+### 第五步：构建前端并发布部署
+
+```bash
+# 1. 构建前端 SPA 到 dist/ 目录
+npm run build
+
+# 2. 部署 Worker 及静态资源
+npx wrangler deploy --config wrangler.local.jsonc
+```
+
+---
+
+## 系统初始化向导（Setup）
+
+部署完成后，在浏览器访问你的域名：`https://offline.example.com`。
+
+1. **初始状态检测**：初次部署数据库为空，系统状态处于 `NEEDS_SETUP`，访问页面会自动进入 `/setup` 引导流程。
+2. **创建管理员账号**：输入初始管理员用户名与安全密码。系统使用强单向哈希（PBKDF2-SHA256 加盐）保存密码。
+3. **完成初始化**：创建成功后，系统状态转换为 `ACTIVE`，随后自动跳转至登录页。
+
+---
+
+## 115 账号凭证配置
+
+登录管理员后台后，前往 **「115 凭证管理」** 页面：
+
+- **方式一：手动录入 Cookie**  
+  在文本框中粘贴已登录 115 网页版的有效 Cookie（包含 `UID`、`CID`、`SEID` 等关键字段），点击「保存凭证」。
+- **方式二：客户端扫码登录**  
+  点击「获取登录二维码」，使用手机端 115 App 扫描屏幕上的二维码并确认授权。Worker 会自动轮询并安全捕获 Cookie。
+- **凭证存储与安全**：保存的 Cookie 均经由 `TOKEN_ENC_KEY` AES-GCM 加密后存入 D1，页面仅显示脱敏状态与可用性检测结果，绝不明文展示原始 Cookie。后台支持随时重新校验或一键删除。
+
+---
+
+## 管理员多认证体系与安全加固（可选）
+
+在管理端后台的 **「安全设置」** 页面中，可进一步提升管理入口的安全级别：
+
+### 1. 配置 Passkey（WebAuthn）
+
+- 点击「注册新的 Passkey」，输入设备或密钥备注名称。
+- 浏览器将调起系统生物识别或硬件安全密钥（如 Touch ID、Face ID、Windows Hello、YubiKey）。
+- 注册成功后，管理员在登录页可直接点击「Passkey 快速登录」进行免密身份验证。
+
+### 2. 对接 pauth 外部身份源
+
+offlineweb 支持对接独立的外部身份验证服务（如 pauth）：
+
+- 在安全设置中填写以下 OIDC 配置：
+  - **Issuer 基础地址**：例如 `https://auth.example.com`
+  - **Client ID**：在 pauth 处申请的客户端标识
+  - **Client Secret**：在 pauth 处生成的客户端密钥（静态加密存储）
+  - **Redirect URI**：固定填写为 `https://offline.example.com/auth/callback`
+- 保存后，登录页将出现「使用 pauth 登录」选项。认证通过后将自动映射并建立本站管理员 Session。
+
+### 3. 停用密码登录（防暴力破解）
+
+- 当系统已绑定 **至少一种** 非密码登录方式（Passkey 或 pauth）时，管理员可以在设置中将「密码登录」开关切换为关闭状态。
+- 关闭后，登录界面将隐藏密码输入框并拒绝一切密码登录请求，彻底消除弱口令与爆破风险。
+- **防锁死保护**：若未绑定任何 Passkey 或 pauth，系统强制禁止关闭密码登录。
+
+---
+
+## API 用户与 `/api/v1` 接口调用指南
+
+### 管理端创建 API 用户
+
+1. 进入管理端后台的 **「API 用户」** 页面。
+2. 点击「创建新用户」，输入用户名称，并填入该用户专属的 115 目录 ID（`path_id`，即 115 对应文件夹的 `cid`）。
+3. 生成 API Token：系统将为该用户生成专属 Bearer Token（支持随时在后台复制明文回显、重新轮换或临时禁用该用户）。
+
+### `/api/v1` 接口调用示例
+
+所有对外下载接口均以 `https://offline.example.com/api/v1` 为基础路径，请求头必须携带 `Authorization: Bearer <YOUR_API_TOKEN>`。
+
+#### 1. 查询当前用户信息及绑定目录
+
+```bash
+curl -X GET "https://offline.example.com/api/v1/me" \
+  -H "Authorization: Bearer YOUR_API_TOKEN"
+```
+
+**响应示例：**
+```json
+{
+  "name": "user1",
+  "path_id": "123456789012345678",
+  "enabled": true
+}
+```
+
+#### 2. 提交离线下载链接（磁力链接 / ed2k / HTTP(S) 下载地址）
+
+```bash
+curl -X POST "https://offline.example.com/api/v1/tasks" \
+  -H "Authorization: Bearer YOUR_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+  }'
+```
+
+**响应示例：**
+```json
+{
+  "ok": true
+}
+```
+
+> **注意**：即使用户在提交请求中额外传入其他保存路径参数，服务端也会一律强制将其覆盖为该用户在后台绑定的 `path_id`，普通用户无权干涉目标目录。
+
+#### 3. 提交 `.torrent` 种子文件
+
+```bash
+curl -X POST "https://offline.example.com/api/v1/tasks/torrent" \
+  -H "Authorization: Bearer YOUR_API_TOKEN" \
+  -F "file=@/path/to/download.torrent"
+```
+
+**响应示例：**
+```json
+{
+  "ok": true
+}
+```
+
+#### 状态码与异常响应说明
+
+| HTTP 状态码 | 错误码 / 说明 | 应对方式 |
+| :--- | :--- | :--- |
+| `200 OK` | `{"ok": true}` | 任务已成功提交至 115 云端下载队列 |
+| `401 Unauthorized` | `{"error": "unauthorized"}` | Token 错误、缺失，或该 API 用户在后台已被禁用 |
+| `422 Unprocessable Entity` | `{"error": "captcha_required", "verify_url": "..."}` | 触发了 115 账号安全验证码，可访问 `verify_url` 在浏览器完成人机验证 |
+| `503 Service Unavailable` | `{"error": "cookie_not_configured"}` 或 `{"error": "cookie_invalid"}` | 115 凭证未配置或已过期失效，需通知管理员在后台更新 Cookie |
+
+---
+
+## 反向代理与 Caddy 网关配置
+
+如果将 offlineweb 部署在自建 VPS 或自建反向代理网关（例如使用 Authelia / Authentik 等配置了 `forward_auth` 的前置 Caddy 服务器）之后：
+
+- **关键规则**：必须将所有以 `/api*` 开头的路由规则设置为 **直接放行（Bypass）**。因为 Tampermonkey 脚本或自动化下载插件使用 Bearer Token 直连，若网关拦截并返回重定向 HTML 登录页，会导致 API 调用中断。
+- **管理界面**：网页端流量由 offlineweb 内置的独立 Setup / 密码 / Passkey / pauth 体系鉴权，无需在前置网关层做双重认证重定向。
+
+参考配置文件模板：[`docs/caddy-api-bypass.example.caddy`](docs/caddy-api-bypass.example.caddy)
+
+---
+
+## 安全与隐私声明
+
+为了保护个人数据与凭据安全，本仓库严格遵循公开开源安全规范：
+- 代码库及示例配置中绝不包含任何真实个人域名、邮箱、Cloudflare 资源 UUID、115 真实账号 Cookie 或生产 Token。
+- 所有示例统一使用 RFC 2606 保留域名（`example.com`、`offline.example.com`、`auth.example.com`）。
+- 部署时所有私有配置与密钥请务必妥善保存在 `.dev.vars`、`wrangler.local.jsonc` 或 Cloudflare Secrets 中，切勿提交至公开代码托管平台。
