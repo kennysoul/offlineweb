@@ -1,0 +1,5 @@
+# Cloudflare Workers 本地环境变量与 Secrets 示例
+# 复制为 .dev.vars 并填写实际值（.dev.vars 已被 gitignore 忽略）
+SESSION_SECRET=example-session-secret-at-least-32-chars-long
+TOKEN_ENC_KEY=example-token-encryption-key-32b
+ORIGIN=https://offline.example.com

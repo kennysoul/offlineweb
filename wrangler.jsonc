@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "offlineweb",
+  "main": "src/index.ts",
+  "compatibility_date": "2024-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "offlineweb-placeholder",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "vars": {
+    "ORIGIN": "https://offline.example.com"
+  },
+  "routes": [
+    {
+      "pattern": "offline.example.com",
+      "custom_domain": true
+    }
+  ]
+}
