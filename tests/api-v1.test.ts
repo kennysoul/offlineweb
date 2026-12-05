@@ -358,6 +358,140 @@ describe("API users and /api/v1", () => {
     expect(body.error).toBe("cookie_not_configured");
   });
 
+  it("invalid stored cookie → 503 cookie_invalid", async () => {
+    const e = testEnv();
+    await setupAdmin(e);
+    const cookie = await sessionCookie(e);
+    const { token } = await createUserWithToken(e, cookie, {
+      name: "badcookie",
+      path_id: "p-bad",
+    });
+    await save115Cookies(e, {
+      UID: "1234567_D1_100",
+      CID: "cid",
+      SEID: "seid",
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes("ac=space")) {
+        return new Response(JSON.stringify({ state: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("not mocked", { status: 500 });
+    }) as typeof fetch;
+
+    const res = await app.request(
+      "/api/v1/tasks",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ url: "magnet:?xt=urn:btih:x" }),
+      },
+      e
+    );
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe("cookie_invalid");
+  });
+
+  it("token rotate invalidates previous bearer", async () => {
+    const e = testEnv();
+    await setupAdmin(e);
+    const cookie = await sessionCookie(e);
+    const { id, token: oldToken } = await createUserWithToken(e, cookie, {
+      name: "rotate-user",
+      path_id: "p-rot",
+    });
+
+    const okBefore = await app.request(
+      "/api/v1/me",
+      { headers: { Authorization: `Bearer ${oldToken}` } },
+      e
+    );
+    expect(okBefore.status).toBe(200);
+
+    const rotateRes = await app.request(
+      `/admin/api/users/${id}/token`,
+      {
+        method: "POST",
+        headers: { Cookie: `admin_session=${cookie}` },
+      },
+      e
+    );
+    expect(rotateRes.status).toBe(200);
+    const { token: newToken } = (await rotateRes.json()) as { token: string };
+    expect(newToken).toBeTruthy();
+    expect(newToken).not.toBe(oldToken);
+
+    const stale = await app.request(
+      "/api/v1/me",
+      { headers: { Authorization: `Bearer ${oldToken}` } },
+      e
+    );
+    expect(stale.status).toBe(401);
+
+    const fresh = await app.request(
+      "/api/v1/me",
+      { headers: { Authorization: `Bearer ${newToken}` } },
+      e
+    );
+    expect(fresh.status).toBe(200);
+  });
+
+  it("two users may share path_id; third uses a different CID", async () => {
+    const e = testEnv();
+    await setupAdmin(e);
+    const cookie = await sessionCookie(e);
+
+    const a = await createUserWithToken(e, cookie, {
+      name: "share-a",
+      path_id: "shared-cid",
+    });
+    const b = await createUserWithToken(e, cookie, {
+      name: "share-b",
+      path_id: "shared-cid",
+    });
+    const c = await createUserWithToken(e, cookie, {
+      name: "other",
+      path_id: "other-cid",
+    });
+
+    const meA = await app.request(
+      "/api/v1/me",
+      { headers: { Authorization: `Bearer ${a.token}` } },
+      e
+    );
+    const meB = await app.request(
+      "/api/v1/me",
+      { headers: { Authorization: `Bearer ${b.token}` } },
+      e
+    );
+    const meC = await app.request(
+      "/api/v1/me",
+      { headers: { Authorization: `Bearer ${c.token}` } },
+      e
+    );
+    expect(meA.status).toBe(200);
+    expect(meB.status).toBe(200);
+    expect(meC.status).toBe(200);
+    expect(((await meA.json()) as { path_id: string }).path_id).toBe(
+      "shared-cid"
+    );
+    expect(((await meB.json()) as { path_id: string }).path_id).toBe(
+      "shared-cid"
+    );
+    expect(((await meC.json()) as { path_id: string }).path_id).toBe(
+      "other-cid"
+    );
+    expect(a.token).not.toBe(b.token);
+    expect(a.id).not.toBe(b.id);
+  });
+
   it("errno 911 → 422 with verify_url", async () => {
     const e = testEnv();
     await setupAdmin(e);
