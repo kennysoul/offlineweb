@@ -1,0 +1,64 @@
+import type { Env } from "../src/env";
+import { env } from "cloudflare:test";
+
+/** Apply D1 schema needed by auth / settings tests. */
+export async function ensureSchema(db: D1Database): Promise<void> {
+  await db.batch([
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS admins (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        password_salt TEXT NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+        updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+      )
+    `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS admin_passkeys (
+        id TEXT PRIMARY KEY,
+        admin_id TEXT NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+        name TEXT NOT NULL DEFAULT '',
+        credential_id TEXT NOT NULL UNIQUE,
+        public_key TEXT NOT NULL,
+        counter INTEGER NOT NULL DEFAULT 0,
+        transports TEXT,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      )
+    `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS admin_sessions (
+        id TEXT PRIMARY KEY,
+        admin_id TEXT NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      )
+    `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+      )
+    `),
+  ]);
+}
+
+/** Env with test secrets when wrangler has none loaded. */
+export function testEnv(): Env {
+  return {
+    ...env,
+    SESSION_SECRET:
+      env.SESSION_SECRET || "example-session-secret-at-least-32-chars-long",
+    TOKEN_ENC_KEY: env.TOKEN_ENC_KEY || "example-token-encryption-key-32b",
+    ORIGIN: env.ORIGIN || "https://offline.example.com",
+  };
+}
+
+export function parseSetCookie(header: string | null): string | null {
+  if (!header) return null;
+  const first = header.split(";")[0];
+  const eq = first.indexOf("=");
+  if (eq < 0) return null;
+  return first.slice(eq + 1);
+}
