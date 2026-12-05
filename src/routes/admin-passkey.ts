@@ -5,6 +5,7 @@ import {
   createAuthenticationOptions,
   createRegistrationOptions,
   deletePasskeyForAdmin,
+  listPasskeysForAdmin,
   verifyAndStoreRegistration,
   verifyAuthentication,
 } from "../lib/passkey";
@@ -20,6 +21,18 @@ import {
 import { requireAdmin, type AdminVariables } from "../middleware/admin-session";
 
 const adminPasskey = new Hono<{ Bindings: Env; Variables: AdminVariables }>();
+
+adminPasskey.get("/admin/api/passkeys", requireAdmin, async (c) => {
+  const adminId = c.get("adminId");
+  const rows = await listPasskeysForAdmin(c.env.DB, adminId);
+  return c.json({
+    passkeys: rows.map((p) => ({
+      id: p.id,
+      name: p.name,
+      created_at: p.created_at ?? 0,
+    })),
+  });
+});
 
 adminPasskey.post(
   "/admin/api/passkey/register/options",

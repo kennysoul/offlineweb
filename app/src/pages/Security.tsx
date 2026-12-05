@@ -1,0 +1,261 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { api, errMsg, type SystemState } from "../api";
+import {
+  createPasskey,
+  type PublicKeyCredentialCreationOptionsJSON,
+} from "../webauthn";
+
+type PasskeyRow = { id: string; name: string; created_at: number };
+
+type Props = {
+  state: SystemState;
+  onStateChange: () => void;
+};
+
+export default function Security({ state, onStateChange }: Props) {
+  const [passkeys, setPasskeys] = useState<PasskeyRow[]>([]);
+  const [pkName, setPkName] = useState("");
+  const [issuer, setIssuer] = useState("https://auth.example.com");
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [redirectUri, setRedirectUri] = useState(
+    `${window.location.origin}/auth/callback`
+  );
+  const [msg, setMsg] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function loadPasskeys() {
+    try {
+      const data = await api<{ passkeys: PasskeyRow[] }>("/admin/api/passkeys");
+      setPasskeys(data.passkeys ?? []);
+    } catch {
+      setPasskeys([]);
+    }
+  }
+
+  useEffect(() => {
+    void loadPasskeys();
+  }, []);
+
+  async function togglePassword(enabled: boolean) {
+    setBusy(true);
+    setError("");
+    setMsg("");
+    try {
+      await api("/admin/api/security/password-login", {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+      });
+      setMsg(enabled ? "已启用密码登录" : "已关闭密码登录");
+      onStateChange();
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function registerPasskey(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    setMsg("");
+    try {
+      const options = await api<PublicKeyCredentialCreationOptionsJSON>(
+        "/admin/api/passkey/register/options",
+        { method: "POST" }
+      );
+      const attestation = await createPasskey(options);
+      await api("/admin/api/passkey/register/verify", {
+        method: "POST",
+        body: JSON.stringify({ ...attestation, name: pkName }),
+      });
+      setPkName("");
+      setMsg("Passkey 已注册");
+      await loadPasskeys();
+      onStateChange();
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deletePasskey(id: string) {
+    setBusy(true);
+    setError("");
+    setMsg("");
+    try {
+      await api(`/admin/api/passkey/${id}`, { method: "DELETE" });
+      setMsg("Passkey 已删除");
+      await loadPasskeys();
+      onStateChange();
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function savePauth(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    setMsg("");
+    try {
+      await api("/admin/api/security/pauth", {
+        method: "PUT",
+        body: JSON.stringify({ issuer, clientId, clientSecret, redirectUri }),
+      });
+      setMsg("pauth 配置已保存");
+      onStateChange();
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearPauth() {
+    setBusy(true);
+    setError("");
+    setMsg("");
+    try {
+      await api("/admin/api/security/pauth", { method: "DELETE" });
+      setMsg("pauth 已断开");
+      onStateChange();
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="stack">
+      <section className="panel">
+        <h2>密码登录</h2>
+        <p className="muted">
+          当前：{state.passwordLoginEnabled ? "已启用" : "已关闭"}。关闭前须已绑定
+          Passkey 或 pauth。
+        </p>
+        <div className="row">
+          <button
+            type="button"
+            disabled={busy || state.passwordLoginEnabled}
+            onClick={() => void togglePassword(true)}
+          >
+            启用
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy || !state.passwordLoginEnabled}
+            onClick={() => void togglePassword(false)}
+          >
+            关闭
+          </button>
+        </div>
+        <p className="muted">改密接口尚未提供；请用 Passkey / pauth 作为备用登录。</p>
+      </section>
+
+      <section className="panel">
+        <h2>Passkey</h2>
+        <form className="stack" onSubmit={registerPasskey}>
+          <label>
+            名称（可选）
+            <input value={pkName} onChange={(e) => setPkName(e.target.value)} />
+          </label>
+          <button type="submit" disabled={busy}>
+            注册 Passkey
+          </button>
+        </form>
+        {passkeys.length === 0 ? (
+          <p className="muted">尚未注册 Passkey</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>名称</th>
+                <th>ID</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {passkeys.map((pk) => (
+                <tr key={pk.id}>
+                  <td>{pk.name || "（未命名）"}</td>
+                  <td>
+                    <code>{pk.id.slice(0, 8)}…</code>
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      className="danger"
+                      disabled={busy}
+                      onClick={() => void deletePasskey(pk.id)}
+                    >
+                      删除
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      <section className="panel">
+        <h2>pauth</h2>
+        <p className="muted">
+          状态：{state.pauthConfigured ? "已配置" : "未配置"}。Issuer 示例用{" "}
+          <code>auth.example.com</code>。
+        </p>
+        <form className="stack" onSubmit={savePauth}>
+          <label>
+            Issuer
+            <input value={issuer} onChange={(e) => setIssuer(e.target.value)} required />
+          </label>
+          <label>
+            Client ID
+            <input value={clientId} onChange={(e) => setClientId(e.target.value)} required />
+          </label>
+          <label>
+            Client Secret
+            <input
+              type="password"
+              value={clientSecret}
+              onChange={(e) => setClientSecret(e.target.value)}
+              required
+            />
+          </label>
+          <label>
+            Redirect URI
+            <input
+              value={redirectUri}
+              onChange={(e) => setRedirectUri(e.target.value)}
+              required
+            />
+          </label>
+          <div className="row">
+            <button type="submit" disabled={busy}>
+              保存 pauth
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy || !state.pauthConfigured}
+              onClick={() => void clearPauth()}
+            >
+              断开 pauth
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {msg ? <div className="msg ok">{msg}</div> : null}
+      {error ? <div className="msg error">{error}</div> : null}
+    </div>
+  );
+}

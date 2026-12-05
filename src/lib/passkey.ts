@@ -28,6 +28,7 @@ export type StoredPasskey = {
   public_key: string;
   counter: number;
   transports: string | null;
+  created_at?: number;
 };
 
 function challengeKey(kind: "reg" | "auth", subject: string): string {
@@ -56,7 +57,7 @@ export async function listPasskeysForAdmin(
 ): Promise<StoredPasskey[]> {
   const res = await db
     .prepare(
-      "SELECT id, admin_id, name, credential_id, public_key, counter, transports FROM admin_passkeys WHERE admin_id = ?1"
+      "SELECT id, admin_id, name, credential_id, public_key, counter, transports, created_at FROM admin_passkeys WHERE admin_id = ?1 ORDER BY created_at ASC"
     )
     .bind(adminId)
     .all<StoredPasskey>();

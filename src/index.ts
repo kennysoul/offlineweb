@@ -28,4 +28,19 @@ app.route("/", adminUsers);
 app.route("/", adminTasks);
 app.route("/", apiV1);
 
+app.notFound(async (c) => {
+  const path = new URL(c.req.url).pathname;
+  if (
+    path.startsWith("/api/") ||
+    path.startsWith("/admin/api/") ||
+    path.startsWith("/auth/")
+  ) {
+    return c.json({ error: "not_found" }, 404);
+  }
+  if (c.env.ASSETS) {
+    return c.env.ASSETS.fetch(c.req.raw);
+  }
+  return c.json({ error: "not_found" }, 404);
+});
+
 export default app;

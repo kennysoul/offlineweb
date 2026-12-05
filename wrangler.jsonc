@@ -14,6 +14,13 @@
   "vars": {
     "ORIGIN": "https://offline.example.com"
   },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // Boolean for vitest-pool-workers wrangler schema; Worker notFound → ASSETS.
+    "run_worker_first": true
+  },
   "routes": [
     {
       "pattern": "offline.example.com",

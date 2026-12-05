@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "build:app": "vite build --config app/vite.config.ts",
+    "build": "npm run build:app && npm run typecheck",
     "test": "WRANGLER_LOG=none vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
@@ -13,12 +15,18 @@
   "dependencies": {
     "@hexagon/base64": "^2.0.4",
     "@levischuck/tiny-cbor": "^0.4.2",
-    "hono": "^4.7.2"
+    "hono": "^4.7.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.7.4",
     "@cloudflare/workers-types": "^4.20250224.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^4.7.0",
     "typescript": "^5.7.3",
+    "vite": "^6.4.6",
     "vitest": "~3.0.5",
     "wrangler": "^3.111.0"
   }
