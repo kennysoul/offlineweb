@@ -27,10 +27,14 @@ export async function isPasswordLoginEnabled(db: D1Database): Promise<boolean> {
 }
 
 export async function isPasskeyConfigured(db: D1Database): Promise<boolean> {
-  const row = await db
-    .prepare("SELECT COUNT(*) AS n FROM admin_passkeys")
-    .first<{ n: number }>();
-  return (row?.n ?? 0) > 0;
+  const [adminRow, userRow] = await Promise.all([
+    db.prepare("SELECT COUNT(*) AS n FROM admin_passkeys").first<{ n: number }>(),
+    db
+      .prepare("SELECT COUNT(*) AS n FROM user_passkeys")
+      .first<{ n: number }>()
+      .catch(() => ({ n: 0 })),
+  ]);
+  return (adminRow?.n ?? 0) + (userRow?.n ?? 0) > 0;
 }
 
 export async function isOidcConfigured(db: D1Database): Promise<boolean> {

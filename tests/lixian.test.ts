@@ -13,9 +13,10 @@ import {
   deleteTask,
   get115Auth,
   listTasks,
+  verify115Cookies,
 } from "../src/services/lixian";
 import { pollAndMaybeSave } from "../src/services/qr-login";
-import { ensureSchema, testEnv, parseSetCookie } from "./helpers";
+import { ensureSchema, testEnv, getCookieFromResponse } from "./helpers";
 
 declare module "cloudflare:test" {
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -52,7 +53,7 @@ async function sessionCookie(e: Env): Promise<string> {
     },
     e
   );
-  const val = parseSetCookie(res.headers.get("Set-Cookie"));
+  const val = getCookieFromResponse(res, "admin_session");
   if (!val) throw new Error("missing session");
   return val;
 }
@@ -83,10 +84,13 @@ describe("lixian client", () => {
         const headers = new Headers(init?.headers);
         expect(headers.get("User-Agent")).toBe(UA);
         expect(headers.get("Cookie")).toContain("UID=");
-        return new Response(JSON.stringify({ sign: "sign-abc" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        return new Response(
+          JSON.stringify({ state: true, sign: "sign-abc" }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }
+        );
       }
       if (url.includes("ac=add_task_url")) {
         const headers = new Headers(init?.headers);
@@ -183,6 +187,87 @@ describe("lixian client", () => {
     const result = await addTaskUrl(e, { url: "magnet:?xt=urn:btih:cc" });
     expect(result.ok).toBe(false);
     expect(result.message).toBe("cookie_invalid");
+  });
+
+  it("space network failure maps to upstream_unavailable (not cookie_invalid)", async () => {
+    const e = testEnv();
+    await save115Cookies(e, {
+      UID: "2b_D1_2",
+      CID: "c",
+      SEID: "s",
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes("ac=space")) {
+        return new Response("bad gateway", { status: 502 });
+      }
+      return originalFetch(input);
+    }) as typeof fetch;
+
+    const verified = await verify115Cookies(e);
+    expect(verified.ok).toBe(false);
+    expect(verified.status).toBe("upstream");
+    expect(verified.message).toBe("upstream_unavailable");
+
+    const listed = await listTasks(e);
+    expect(listed.ok).toBe(false);
+    expect(listed.message).toBe("upstream_unavailable");
+  }, 15_000);
+
+  it("retries transient space failure once then succeeds", async () => {
+    const e = testEnv();
+    await save115Cookies(e, {
+      UID: "2b2_D1_2",
+      CID: "c",
+      SEID: "s",
+    });
+
+    let spaceHits = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes("ac=space")) {
+        spaceHits += 1;
+        if (spaceHits === 1) {
+          return new Response("bad gateway", { status: 502 });
+        }
+        return new Response(JSON.stringify({ state: true, sign: "sign-ok" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return originalFetch(input);
+    }) as typeof fetch;
+
+    const verified = await verify115Cookies(e);
+    expect(verified.ok).toBe(true);
+    expect(spaceHits).toBe(2);
+  }, 15_000);
+
+  it("state ok without sign is cookie_invalid for both verify and list", async () => {
+    const e = testEnv();
+    await save115Cookies(e, {
+      UID: "2c_D1_2",
+      CID: "c",
+      SEID: "s",
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes("ac=space")) {
+        return new Response(JSON.stringify({ state: 1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return originalFetch(input);
+    }) as typeof fetch;
+
+    const verified = await verify115Cookies(e);
+    expect(verified.ok).toBe(false);
+    expect(verified.status).toBe("invalid");
+    expect(verified.message).toBe("cookie_invalid");
+
+    const listed = await listTasks(e);
+    expect(listed.ok).toBe(false);
+    expect(listed.message).toBe("cookie_invalid");
   });
 
   it("get115Auth coerces numeric sign to string", async () => {
@@ -480,8 +565,12 @@ describe("admin cookie routes", () => {
       e
     );
     expect(verifyRes.status).toBe(200);
-    const verifyBody = (await verifyRes.json()) as { ok: boolean };
+    const verifyBody = (await verifyRes.json()) as {
+      ok: boolean;
+      status?: string;
+    };
     expect(verifyBody.ok).toBe(true);
+    expect(verifyBody.status).toBe("ok");
 
     const delRes = await app.request(
       "/admin/api/cookies",

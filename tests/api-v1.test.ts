@@ -3,7 +3,7 @@ import { env } from "cloudflare:test";
 import type { Env } from "../src/env";
 import app from "../src/index";
 import { save115Cookies, clear115Cookies } from "../src/lib/cookies-115";
-import { ensureSchema, testEnv, parseSetCookie } from "./helpers";
+import { ensureSchema, testEnv, getCookieFromResponse } from "./helpers";
 
 declare module "cloudflare:test" {
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -44,7 +44,7 @@ async function sessionCookie(e: Env): Promise<string> {
     },
     e
   );
-  const val = parseSetCookie(res.headers.get("Set-Cookie"));
+  const val = getCookieFromResponse(res, "admin_session");
   if (!val) throw new Error("missing session");
   return val;
 }
@@ -228,6 +228,57 @@ describe("API users and /api/v1", () => {
       e
     );
     expect(delMissing.status).toBe(404);
+  });
+
+  it("list includes admin with role; admin token works for /api/v1/me", async () => {
+    const e = testEnv();
+    await setupAdmin(e);
+    const cookie = await sessionCookie(e);
+
+    const listRes = await app.request(
+      "/admin/api/users",
+      { headers: { Cookie: `admin_session=${cookie}` } },
+      e
+    );
+    expect(listRes.status).toBe(200);
+    const list = (await listRes.json()) as {
+      users: Array<{ id: string; role: string; name: string }>;
+    };
+    const admin = list.users.find((u) => u.role === "admin");
+    expect(admin).toBeTruthy();
+    expect(admin!.name).toBe("admin");
+
+    const tokenRes = await app.request(
+      `/admin/api/users/${admin!.id}/token`,
+      {
+        method: "POST",
+        headers: { Cookie: `admin_session=${cookie}` },
+      },
+      e
+    );
+    expect(tokenRes.status).toBe(200);
+    const { token } = (await tokenRes.json()) as { token: string };
+    expect(token.length).toBeGreaterThan(16);
+
+    const me = await app.request(
+      "/api/v1/me",
+      { headers: { Authorization: `Bearer ${token}` } },
+      e
+    );
+    expect(me.status).toBe(200);
+    const body = (await me.json()) as { name: string; enabled: boolean };
+    expect(body.name).toBe("admin");
+    expect(body.enabled).toBe(true);
+
+    const delAdmin = await app.request(
+      `/admin/api/users/${admin!.id}`,
+      {
+        method: "DELETE",
+        headers: { Cookie: `admin_session=${cookie}` },
+      },
+      e
+    );
+    expect(delAdmin.status).toBe(400);
   });
 
   it("GET /api/v1/me returns name/path_id/enabled without token", async () => {

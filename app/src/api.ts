@@ -8,6 +8,25 @@ export type SystemState = {
 
 export type ApiError = { error?: string; message?: string; [k: string]: unknown };
 
+export type CookieNavStatus = "ok" | "bad" | "unknown";
+
+/** Map backend cookie probe / task errors to nav color (upstream stays neutral). */
+export function cookieNavFromError(e: unknown): CookieNavStatus {
+  if (e instanceof HttpError) {
+    const code = e.body.error;
+    if (code === "cookie_not_configured" || code === "cookie_invalid") {
+      return "bad";
+    }
+    if (code === "upstream_unavailable") {
+      return "unknown";
+    }
+    const status = e.body.status;
+    if (status === "missing" || status === "invalid") return "bad";
+    if (status === "upstream") return "unknown";
+  }
+  return "unknown";
+}
+
 export class HttpError extends Error {
   status: number;
   body: ApiError;
@@ -50,10 +69,13 @@ export function errMsg(e: unknown): string {
   if (e instanceof HttpError) {
     const code = e.body.error || e.body.message || e.message;
     if (code === "cookie_invalid") {
-      return "115 Cookie 无效或已过期，请到 Cookie 页重新保存/扫码后再试";
+      return "网盘 Cookie 无效或已过期，请到 Cookie 页重新保存/扫码后再试";
     }
     if (code === "cookie_not_configured") {
-      return "尚未配置 115 Cookie，请先到 Cookie 页保存";
+      return "尚未配置网盘 Cookie，请先到 Cookie 页保存";
+    }
+    if (code === "upstream_unavailable") {
+      return "网盘暂时不可达，请稍后重试（不一定是 Cookie 过期）";
     }
     if (code === "current_password_incorrect") {
       return "当前密码不正确";
@@ -70,8 +92,26 @@ export function errMsg(e: unknown): string {
     if (code === "password_required_for_web_login") {
       return "允许 Web 登录时必须设置密码";
     }
+    if (code === "password_requires_web_login") {
+      return "未开通 Web 登录时不能设置密码";
+    }
+    if (code === "web_login_required_for_password") {
+      return "请先开通 Web 登录再设置密码";
+    }
+    if (code === "cannot_delete_admin" || code === "cannot_disable_admin") {
+      return "不能删除或停用管理员";
+    }
     if (code === "password_required") {
       return "请填写密码";
+    }
+    if (code === "password_login_disabled") {
+      return "密码登录已关闭";
+    }
+    if (code === "cannot_remove_last_login_method") {
+      return "不能移除最后一种登录方式";
+    }
+    if (code === "forbidden") {
+      return "无权限";
     }
     const verify =
       typeof e.body.verify_url === "string" && e.body.verify_url

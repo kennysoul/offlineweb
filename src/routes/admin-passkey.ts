@@ -17,7 +17,9 @@ import type {
 } from "../lib/webauthn";
 import {
   ADMIN_SESSION_COOKIE,
+  USER_SESSION_COOKIE,
   createAdminSession,
+  createUserSession,
   sessionCookieOptions,
 } from "../lib/session";
 import { requireAdmin, type AdminVariables } from "../middleware/admin-session";
@@ -122,9 +124,16 @@ adminPasskey.post("/admin/api/login/passkey/verify", async (c) => {
     return c.json({ error: result.error }, 401);
   }
 
-  const sessionId = await createAdminSession(c.env, result.adminId);
-  setCookie(c, ADMIN_SESSION_COOKIE, sessionId, sessionCookieOptions());
-  return c.json({ ok: true });
+  if (result.subject.role === "admin") {
+    deleteCookie(c, USER_SESSION_COOKIE, sessionCookieOptions());
+    const sessionId = await createAdminSession(c.env, result.subject.adminId);
+    setCookie(c, ADMIN_SESSION_COOKIE, sessionId, sessionCookieOptions());
+  } else {
+    deleteCookie(c, ADMIN_SESSION_COOKIE, sessionCookieOptions());
+    const sessionId = await createUserSession(c.env, result.subject.userId);
+    setCookie(c, USER_SESSION_COOKIE, sessionId, sessionCookieOptions());
+  }
+  return c.json({ ok: true, role: result.subject.role });
 });
 
 adminPasskey.delete("/admin/api/passkey/:id", requireAdmin, async (c) => {

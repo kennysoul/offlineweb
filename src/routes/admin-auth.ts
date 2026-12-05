@@ -6,8 +6,11 @@ import { validatePassword } from "../lib/password";
 import { setSetting } from "../lib/settings";
 import {
   ADMIN_SESSION_COOKIE,
+  USER_SESSION_COOKIE,
   createAdminSession,
+  createUserSession,
   deleteAdminSession,
+  deleteUserSession,
   sessionCookieOptions,
 } from "../lib/session";
 import {
@@ -38,10 +41,6 @@ async function verifyAgainstTimingDummy(password: string): Promise<void> {
 }
 
 adminAuth.post("/admin/api/login/password", async (c) => {
-  if (!(await isPasswordLoginEnabled(c.env.DB))) {
-    return c.json({ error: "password_login_disabled" }, 403);
-  }
-
   let body: { username?: string; password?: string };
   try {
     body = await c.req.json();
@@ -55,38 +54,87 @@ adminAuth.post("/admin/api/login/password", async (c) => {
     return c.json({ error: "username_and_password_required" }, 400);
   }
 
-  // Login does not re-check complexity so older hashes remain usable until reset.
+  // Prefer admin match, then web-enabled API user (same login page).
   const admin = await c.env.DB.prepare(
     "SELECT id, password_hash, password_salt FROM admins WHERE username = ?1"
   )
     .bind(username)
     .first<{ id: string; password_hash: string; password_salt: string }>();
 
-  if (!admin) {
+  if (admin) {
+    const ok = await verifyPassword(
+      password,
+      admin.password_hash,
+      admin.password_salt
+    );
+    if (!ok) {
+      return c.json({ error: "invalid_credentials" }, 401);
+    }
+    if (!(await isPasswordLoginEnabled(c.env.DB))) {
+      return c.json({ error: "password_login_disabled" }, 403);
+    }
+    deleteCookie(c, USER_SESSION_COOKIE, sessionCookieOptions());
+    const sessionId = await createAdminSession(c.env, admin.id);
+    setCookie(c, ADMIN_SESSION_COOKIE, sessionId, sessionCookieOptions());
+    return c.json({ ok: true, role: "admin" });
+  }
+
+  const user = await c.env.DB.prepare(
+    `SELECT id, password_hash, password_salt, enabled, web_login_enabled,
+            password_login_enabled
+     FROM api_users WHERE name = ?1`
+  )
+    .bind(username)
+    .first<{
+      id: string;
+      password_hash: string | null;
+      password_salt: string | null;
+      enabled: number;
+      web_login_enabled: number;
+      password_login_enabled: number | null;
+    }>();
+
+  if (
+    !user ||
+    !user.password_hash ||
+    !user.password_salt ||
+    user.enabled !== 1 ||
+    user.web_login_enabled !== 1
+  ) {
     await verifyAgainstTimingDummy(password);
     return c.json({ error: "invalid_credentials" }, 401);
   }
 
   const ok = await verifyPassword(
     password,
-    admin.password_hash,
-    admin.password_salt
+    user.password_hash,
+    user.password_salt
   );
   if (!ok) {
     return c.json({ error: "invalid_credentials" }, 401);
   }
+  if ((user.password_login_enabled ?? 1) !== 1) {
+    return c.json({ error: "password_login_disabled" }, 403);
+  }
 
-  const sessionId = await createAdminSession(c.env, admin.id);
-  setCookie(c, ADMIN_SESSION_COOKIE, sessionId, sessionCookieOptions());
-  return c.json({ ok: true });
+  deleteCookie(c, ADMIN_SESSION_COOKIE, sessionCookieOptions());
+  const sessionId = await createUserSession(c.env, user.id);
+  setCookie(c, USER_SESSION_COOKIE, sessionId, sessionCookieOptions());
+  return c.json({ ok: true, role: "user" });
 });
 
 adminAuth.post("/admin/api/logout", async (c) => {
-  const sessionId = getCookie(c, ADMIN_SESSION_COOKIE);
-  if (sessionId) {
-    await deleteAdminSession(c.env, sessionId);
+  const adminSession = getCookie(c, ADMIN_SESSION_COOKIE);
+  if (adminSession) {
+    await deleteAdminSession(c.env, adminSession);
   }
   deleteCookie(c, ADMIN_SESSION_COOKIE, sessionCookieOptions());
+
+  const userSession = getCookie(c, USER_SESSION_COOKIE);
+  if (userSession) {
+    await deleteUserSession(c.env, userSession);
+  }
+  deleteCookie(c, USER_SESSION_COOKIE, sessionCookieOptions());
   return c.json({ ok: true });
 });
 
@@ -227,7 +275,7 @@ adminAuth.delete("/admin/api/security/oidc", requireAdmin, async (c) => {
 
 /** Start OIDC bind while an admin session is present (stores IdP sub on callback). */
 adminAuth.get("/admin/api/security/oidc/bind", requireAdmin, async (c) => {
-  const result = await beginOidcBind(c.env, c.get("adminId"));
+  const result = await beginOidcBind(c.env, { adminId: c.get("adminId") });
   if (!result.ok) {
     return c.json({ error: result.error }, 400);
   }
@@ -269,8 +317,15 @@ adminAuth.get("/auth/callback", async (c) => {
     return c.json({ error: completed.error }, 400);
   }
 
-  const sessionId = await createAdminSession(c.env, completed.adminId);
-  setCookie(c, ADMIN_SESSION_COOKIE, sessionId, sessionCookieOptions());
+  if (completed.role === "admin") {
+    deleteCookie(c, USER_SESSION_COOKIE, sessionCookieOptions());
+    const sessionId = await createAdminSession(c.env, completed.adminId);
+    setCookie(c, ADMIN_SESSION_COOKIE, sessionId, sessionCookieOptions());
+  } else {
+    deleteCookie(c, ADMIN_SESSION_COOKIE, sessionCookieOptions());
+    const sessionId = await createUserSession(c.env, completed.userId);
+    setCookie(c, USER_SESSION_COOKIE, sessionId, sessionCookieOptions());
+  }
   return c.redirect("/", 302);
 });
 

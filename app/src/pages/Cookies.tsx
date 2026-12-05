@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, errMsg } from "../api";
+import {
+  api,
+  cookieNavFromError,
+  errMsg,
+  type CookieNavStatus,
+} from "../api";
 
 type QrToken = {
   uid: string;
@@ -10,7 +15,7 @@ type QrToken = {
 };
 
 type Props = {
-  onValidityChange?: (status: "ok" | "bad" | "unknown") => void;
+  onValidityChange?: (status: CookieNavStatus) => void;
 };
 
 export default function CookiesPage({ onValidityChange }: Props) {
@@ -53,8 +58,8 @@ export default function CookiesPage({ onValidityChange }: Props) {
       try {
         await api("/admin/api/cookies/verify", { method: "POST" });
         onValidityChange?.("ok");
-      } catch {
-        onValidityChange?.("bad");
+      } catch (verr) {
+        onValidityChange?.(cookieNavFromError(verr));
       }
     } catch (err) {
       setError(errMsg(err));
@@ -74,7 +79,7 @@ export default function CookiesPage({ onValidityChange }: Props) {
       onValidityChange?.("ok");
     } catch (err) {
       setError(errMsg(err));
-      onValidityChange?.("bad");
+      onValidityChange?.(cookieNavFromError(err));
     } finally {
       setBusy(false);
     }
@@ -189,7 +194,7 @@ export default function CookiesPage({ onValidityChange }: Props) {
     <div className="stack">
       <div className="cookie-grid">
         <section className="panel">
-          <h2>Cookie 配置</h2>
+          <h2>凭证配置</h2>
           <p className="muted">
             管理员会话下显示已保存的完整 Cookie。修改后点击保存。至少需包含 UID /
             CID / SEID。
@@ -229,7 +234,7 @@ export default function CookiesPage({ onValidityChange }: Props) {
         </section>
 
         <section className="panel">
-          <h2>快速更新 Cookie</h2>
+          <h2>快速更新凭证</h2>
           <p className="muted">
             粘贴浏览器开发者工具中的 Cookie 字符串，支持{" "}
             <code>name=value; …</code> 或 <code>Cookie: …</code>。

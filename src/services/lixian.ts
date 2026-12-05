@@ -8,6 +8,51 @@ import {
 
 const SPACE_URL = "https://115.com/?ct=offline&ac=space";
 const LIXIAN_BASE = "https://115.com/web/lixian/?ct=lixian&ac=";
+/** One pause before retrying jittery 115 / CF edge failures (e.g. 525). */
+const TRANSIENT_RETRY_MS = 1000;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 115 sometimes JSON-encodes a single/assoc list as an object. */
+function asTaskArray(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (value && typeof value === "object") {
+    return Object.values(value as Record<string, unknown>);
+  }
+  return [];
+}
+
+function isTransientHttpStatus(status: number): boolean {
+  return (
+    status === 408 ||
+    status === 425 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    (status >= 520 && status <= 527) ||
+    status === 530
+  );
+}
+
+/** fetch once; on network throw or transient HTTP, wait briefly and try once more. */
+async function fetchWithTransientRetry(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  try {
+    const res = await fetch(input, init);
+    if (!isTransientHttpStatus(res.status)) return res;
+    await sleep(TRANSIENT_RETRY_MS);
+    return await fetch(input, init);
+  } catch {
+    await sleep(TRANSIENT_RETRY_MS);
+    return await fetch(input, init);
+  }
+}
 
 export type AddResult = {
   ok: boolean;
@@ -49,25 +94,38 @@ type SpacePayload = {
 };
 
 /**
- * GET offline space — shared by verify (state) and get115Sign (sign).
+ * GET offline space — shared by verify (state) and sign extraction.
  * Do not gate on Content-Type: Workers often see charset/odd types;
  * 115 plus verifies with response.json() after response.ok.
  */
 async function fetchOfflineSpace(
   cookieHeader: string
 ): Promise<{ ok: false } | { ok: true; data: SpacePayload }> {
-  const url = `${SPACE_URL}&_=${Date.now()}`;
-  const res = await fetch(url, {
-    method: "GET",
-    headers: cookieHeaders(cookieHeader),
-  });
-  if (!res.ok) return { ok: false };
-  try {
-    const data = (await res.json()) as SpacePayload;
-    return { ok: true, data };
-  } catch {
-    return { ok: false };
-  }
+  const attempt = async (): Promise<
+    { ok: false } | { ok: true; data: SpacePayload }
+  > => {
+    const url = `${SPACE_URL}&_=${Date.now()}`;
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        headers: cookieHeaders(cookieHeader),
+      });
+      if (!res.ok) return { ok: false };
+      try {
+        const data = (await res.json()) as SpacePayload;
+        return { ok: true, data };
+      } catch {
+        return { ok: false };
+      }
+    } catch {
+      return { ok: false };
+    }
+  };
+
+  const first = await attempt();
+  if (first.ok) return first;
+  await sleep(TRANSIENT_RETRY_MS);
+  return attempt();
 }
 
 function coerceSign(sign: unknown): string {
@@ -76,37 +134,89 @@ function coerceSign(sign: unknown): string {
   return "";
 }
 
-/** 115 plus `get115Sign`: return sign string (may be empty). */
-async function get115Sign(cookieHeader: string): Promise<string> {
+function spaceStateOk(state: unknown): boolean {
+  return state === true || state === 1;
+}
+
+/** Cookie probe status shared by verify nav + task ops. */
+export type CookieProbeStatus =
+  | "ok"
+  | "missing"
+  | "invalid"
+  | "upstream";
+
+export type Probe115 =
+  | { ok: true; status: "ok"; auth: Auth115 }
+  | {
+      ok: false;
+      status: "missing" | "invalid" | "upstream";
+      message:
+        | "cookie_not_configured"
+        | "cookie_invalid"
+        | "upstream_unavailable";
+    };
+
+/**
+ * Single source of truth for 115 session readiness:
+ * stored cookies + uid + space state ok + non-empty sign.
+ * Network/HTTP/JSON failure → upstream_unavailable (not cookie_invalid).
+ */
+export async function probe115Session(env: Env): Promise<Probe115> {
+  const cookies = await load115Cookies(env);
+  if (!cookies) {
+    return {
+      ok: false,
+      status: "missing",
+      message: "cookie_not_configured",
+    };
+  }
+  const uid = uidFromCookies(cookies);
+  if (!uid) {
+    return { ok: false, status: "invalid", message: "cookie_invalid" };
+  }
+  const cookieHeader = cookieHeaderFromMap(cookies);
   const space = await fetchOfflineSpace(cookieHeader);
-  if (!space.ok) return "";
-  return coerceSign(space.data.sign);
+  if (!space.ok) {
+    return {
+      ok: false,
+      status: "upstream",
+      message: "upstream_unavailable",
+    };
+  }
+  if (!spaceStateOk(space.data.state)) {
+    return { ok: false, status: "invalid", message: "cookie_invalid" };
+  }
+  const sign = coerceSign(space.data.sign);
+  if (!sign) {
+    return { ok: false, status: "invalid", message: "cookie_invalid" };
+  }
+  return { ok: true, status: "ok", auth: { cookieHeader, uid, sign } };
 }
 
 export type AuthResolve =
   | { ok: true; auth: Auth115 }
-  | { ok: false; message: "cookie_not_configured" | "cookie_invalid" };
+  | {
+      ok: false;
+      message:
+        | "cookie_not_configured"
+        | "cookie_invalid"
+        | "upstream_unavailable";
+    };
 
 /**
- * Ready for add_task_url (115 plus addOfflineDownload):
- * need uid + non-empty sign.
+ * Ready for add_task_url / task_lists (115 plus):
+ * need uid + non-empty sign + valid space state.
  */
 export async function resolve115Auth(env: Env): Promise<AuthResolve> {
-  const cookies = await load115Cookies(env);
-  if (!cookies) return { ok: false, message: "cookie_not_configured" };
-  const uid = uidFromCookies(cookies);
-  if (!uid) return { ok: false, message: "cookie_invalid" };
-  const cookieHeader = cookieHeaderFromMap(cookies);
-  const sign = await get115Sign(cookieHeader);
-  if (!sign) return { ok: false, message: "cookie_invalid" };
-  return { ok: true, auth: { cookieHeader, uid, sign } };
+  const probed = await probe115Session(env);
+  if (!probed.ok) return { ok: false, message: probed.message };
+  return { ok: true, auth: probed.auth };
 }
 
 export async function get115Auth(env: Env): Promise<Auth115 | null> {
   const resolved = await resolve115Auth(env);
   return resolved.ok ? resolved.auth : null;
 }
-
 function isCaptchaErrno(errno: unknown): boolean {
   return errno === 911 || errno === 990;
 }
@@ -173,16 +283,21 @@ export async function addTaskUrl(
     ...buildPathParams(opts),
   };
 
-  const res = await fetch(`${LIXIAN_BASE}add_task_url`, {
-    method: "POST",
-    headers: {
-      ...cookieHeaders(auth.cookieHeader),
-      "Content-Type": "application/x-www-form-urlencoded",
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-    },
-    body: new URLSearchParams(params),
-  });
+  let res: Response;
+  try {
+    res = await fetchWithTransientRetry(`${LIXIAN_BASE}add_task_url`, {
+      method: "POST",
+      headers: {
+        ...cookieHeaders(auth.cookieHeader),
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+      },
+      body: new URLSearchParams(params),
+    });
+  } catch {
+    return { ok: false, message: "upstream_unavailable" };
+  }
 
   if (!res.ok) {
     return {
@@ -253,28 +368,33 @@ export async function listTasks(
   const page = opts.page ?? 1;
   const limit = opts.limit ?? 50;
   // 115 task_lists filter: 0=all 1=wait 2=downloading 3=finished 4=failed
-  // (distinct from each task's own status field: 1=downloading 2=finished -1/0=failed)
+  // (task row status: 0=wait 1=downloading 2=finished 4=finding -1=failed)
   let status = opts.status ?? 0;
   if (status === -1) status = 4;
 
-  const res = await fetch(`${LIXIAN_BASE}task_lists`, {
-    method: "POST",
-    headers: {
-      ...cookieHeaders(auth.cookieHeader),
-      "Content-Type": "application/x-www-form-urlencoded",
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-    },
-    body: new URLSearchParams({
-      uid: auth.uid,
-      sign: auth.sign,
-      page: String(page),
-      offset: String((page - 1) * limit),
-      limit: String(limit),
-      size: String(limit),
-      status: String(status),
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetchWithTransientRetry(`${LIXIAN_BASE}task_lists`, {
+      method: "POST",
+      headers: {
+        ...cookieHeaders(auth.cookieHeader),
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+      },
+      body: new URLSearchParams({
+        uid: auth.uid,
+        sign: auth.sign,
+        page: String(page),
+        offset: String((page - 1) * limit),
+        limit: String(limit),
+        size: String(limit),
+        status: String(status),
+      }),
+    });
+  } catch {
+    return { ok: false, message: "upstream_unavailable" };
+  }
 
   if (!res.ok) return { ok: false, message: `http_${res.status}` };
 
@@ -286,7 +406,7 @@ export async function listTasks(
   }
 
   if (data.state === true || data.state === 1) {
-    const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+    const tasks = asTaskArray(data.tasks);
     const total =
       typeof data.total === "number"
         ? data.total
@@ -295,13 +415,16 @@ export async function listTasks(
           : tasks.length;
     return { ok: true, tasks, total };
   }
-  if (Array.isArray(data.data)) {
-    return {
-      ok: true,
-      tasks: data.data,
-      total:
-        typeof data.total === "number" ? data.total : data.data.length,
-    };
+  if (data.data != null) {
+    const tasks = asTaskArray(data.data);
+    if (tasks.length > 0 || Array.isArray(data.data)) {
+      return {
+        ok: true,
+        tasks,
+        total:
+          typeof data.total === "number" ? data.total : tasks.length,
+      };
+    }
   }
   if (Array.isArray(data.tasks) && data.tasks.length === 0) {
     return { ok: true, tasks: [], total: 0 };
@@ -324,20 +447,25 @@ async function hashAction(
   if (!hash) return { ok: false, message: "hash_required" };
   const { auth } = resolved;
 
-  const res = await fetch(`${LIXIAN_BASE}${ac}`, {
-    method: "POST",
-    headers: {
-      ...cookieHeaders(auth.cookieHeader),
-      "Content-Type": "application/x-www-form-urlencoded",
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-    },
-    body: new URLSearchParams({
-      hash,
-      uid: auth.uid,
-      sign: auth.sign,
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetchWithTransientRetry(`${LIXIAN_BASE}${ac}`, {
+      method: "POST",
+      headers: {
+        ...cookieHeaders(auth.cookieHeader),
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+      },
+      body: new URLSearchParams({
+        hash,
+        uid: auth.uid,
+        sign: auth.sign,
+      }),
+    });
+  } catch {
+    return { ok: false, message: "upstream_unavailable" };
+  }
   if (!res.ok) return { ok: false, message: `http_${res.status}` };
   try {
     const data = (await res.json()) as Record<string, unknown>;
@@ -378,20 +506,25 @@ export async function clearTasks(
   if (!resolved.ok) return { ok: false, message: resolved.message };
   const { auth } = resolved;
 
-  const res = await fetch(`${LIXIAN_BASE}task_clear`, {
-    method: "POST",
-    headers: {
-      ...cookieHeaders(auth.cookieHeader),
-      "Content-Type": "application/x-www-form-urlencoded",
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-    },
-    body: new URLSearchParams({
-      flag: String(flag),
-      uid: auth.uid,
-      sign: auth.sign,
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetchWithTransientRetry(`${LIXIAN_BASE}task_clear`, {
+      method: "POST",
+      headers: {
+        ...cookieHeaders(auth.cookieHeader),
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+      },
+      body: new URLSearchParams({
+        flag: String(flag),
+        uid: auth.uid,
+        sign: auth.sign,
+      }),
+    });
+  } catch {
+    return { ok: false, message: "upstream_unavailable" };
+  }
   if (!res.ok) return { ok: false, message: `http_${res.status}` };
   try {
     const data = (await res.json()) as Record<string, unknown>;
@@ -410,21 +543,19 @@ export async function clearTasks(
 }
 
 /**
- * 115 plus `verifyCookieValidity` (edit.js):
- * GET ac=space → valid when state is true/1 (does not require sign).
+ * Same criteria as resolve115Auth / task ops (state + sign).
+ * Returns status for UI: ok | missing | invalid | upstream.
  */
 export async function verify115Cookies(
   env: Env
-): Promise<{ ok: boolean; message?: string }> {
-  const cookies = await load115Cookies(env);
-  if (!cookies) return { ok: false, message: "cookie_not_configured" };
-  const cookieHeader = cookieHeaderFromMap(cookies);
-  const space = await fetchOfflineSpace(cookieHeader);
-  if (!space.ok) {
-    return { ok: false, message: "cookie_invalid" };
+): Promise<{
+  ok: boolean;
+  status: CookieProbeStatus;
+  message?: string;
+}> {
+  const probed = await probe115Session(env);
+  if (!probed.ok) {
+    return { ok: false, status: probed.status, message: probed.message };
   }
-  if (space.data.state === true || space.data.state === 1) {
-    return { ok: true };
-  }
-  return { ok: false, message: "cookie_invalid" };
+  return { ok: true, status: "ok" };
 }

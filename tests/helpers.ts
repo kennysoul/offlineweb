@@ -10,10 +10,17 @@ export async function ensureSchema(db: D1Database): Promise<void> {
         username TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
         password_salt TEXT NOT NULL,
+        token_hash TEXT,
+        token_enc TEXT,
+        path_id TEXT NOT NULL DEFAULT '',
+        path_alias TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL DEFAULT (unixepoch()),
         updated_at INTEGER NOT NULL DEFAULT (unixepoch())
       )
     `),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_admins_token_hash ON admins(token_hash)`
+    ),
     db.prepare(`
       CREATE TABLE IF NOT EXISTS admin_passkeys (
         id TEXT PRIMARY KEY,
@@ -53,6 +60,8 @@ export async function ensureSchema(db: D1Database): Promise<void> {
         password_hash TEXT,
         password_salt TEXT,
         web_login_enabled INTEGER NOT NULL DEFAULT 0,
+        password_login_enabled INTEGER NOT NULL DEFAULT 1,
+        oidc_sub TEXT,
         created_at INTEGER NOT NULL DEFAULT (unixepoch()),
         updated_at INTEGER NOT NULL DEFAULT (unixepoch())
       )
@@ -60,6 +69,29 @@ export async function ensureSchema(db: D1Database): Promise<void> {
     db.prepare(
       `CREATE INDEX IF NOT EXISTS idx_api_users_token_hash ON api_users(token_hash)`
     ),
+    db.prepare(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_api_users_oidc_sub ON api_users(oidc_sub)`
+    ),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS user_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES api_users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      )
+    `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS user_passkeys (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES api_users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL DEFAULT '',
+        credential_id TEXT NOT NULL UNIQUE,
+        public_key TEXT NOT NULL,
+        counter INTEGER NOT NULL DEFAULT 0,
+        transports TEXT,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+      )
+    `),
   ]);
 }
 
@@ -100,7 +132,11 @@ export function getCookieFromResponse(
     const first = raw.split(";")[0];
     const eq = first.indexOf("=");
     if (eq < 0) continue;
-    if (first.slice(0, eq) === name) return first.slice(eq + 1);
+    if (first.slice(0, eq) !== name) continue;
+    const value = first.slice(eq + 1);
+    // Skip cleared cookies (logout / role switch).
+    if (!value) continue;
+    return value;
   }
   return null;
 }

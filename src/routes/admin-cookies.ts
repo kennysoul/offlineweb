@@ -64,12 +64,22 @@ adminCookies.delete("/admin/api/cookies", requireAdmin, async (c) => {
 adminCookies.post("/admin/api/cookies/verify", requireAdmin, async (c) => {
   const result = await verify115Cookies(c.env);
   if (!result.ok) {
+    const status =
+      result.message === "cookie_not_configured"
+        ? 503
+        : result.message === "upstream_unavailable"
+          ? 502
+          : 400;
     return c.json(
-      { ok: false, error: result.message ?? "cookie_invalid" },
-      result.message === "cookie_not_configured" ? 503 : 400
+      {
+        ok: false,
+        error: result.message ?? "cookie_invalid",
+        status: result.status,
+      },
+      status
     );
   }
-  return c.json({ ok: true });
+  return c.json({ ok: true, status: "ok" as const });
 });
 
 adminCookies.post("/admin/api/cookies/qr/start", requireAdmin, async (c) => {

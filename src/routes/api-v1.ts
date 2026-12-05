@@ -11,9 +11,12 @@ const apiV1 = new Hono<{ Bindings: Env; Variables: ApiVariables }>();
 
 function mapAddResult(
   result: AddResult
-): { status: 200 | 400 | 422 | 503; body: Record<string, unknown> } {
+): { status: 200 | 400 | 422 | 502 | 503; body: Record<string, unknown> } {
   if (result.ok) {
     return { status: 200, body: { ok: true } };
+  }
+  if (result.message === "upstream_unavailable") {
+    return { status: 502, body: { error: "upstream_unavailable" } };
   }
   if (
     result.message === "cookie_not_configured" ||

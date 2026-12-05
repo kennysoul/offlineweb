@@ -9,13 +9,18 @@ type ApiUser = {
   enabled: boolean;
 };
 
+type Props = {
+  role?: "admin" | "user";
+  onSubmitted?: () => void;
+};
+
 function pathLabel(u: ApiUser): string {
   const alias = (u.path_alias || "").trim();
   const path = u.path_id || "云下载";
   return `${alias || u.name}（${path}）`;
 }
 
-export default function SubmitPage() {
+export default function SubmitPage({ role = "admin", onSubmitted }: Props) {
   const [urlText, setUrlText] = useState("");
   const [pathId, setPathId] = useState("");
   const [users, setUsers] = useState<ApiUser[]>([]);
@@ -25,10 +30,11 @@ export default function SubmitPage() {
   const torrentInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (role !== "admin") return;
     void api<{ users: ApiUser[] }>("/admin/api/users")
       .then((data) => setUsers((data.users ?? []).filter((u) => u.enabled)))
       .catch(() => setUsers([]));
-  }, []);
+  }, [role]);
 
   async function pasteFromClipboard() {
     setError("");
@@ -82,6 +88,7 @@ export default function SubmitPage() {
       if (ok > 0) {
         setMsg(`已提交 ${ok}/${urls.length} 条`);
         if (failures.length === 0) setUrlText("");
+        onSubmitted?.();
       }
       if (failures.length > 0) {
         setError(failures.join("\n"));
@@ -102,6 +109,7 @@ export default function SubmitPage() {
       if (pathId.trim()) form.append("path_id", pathId.trim());
       await api("/admin/api/tasks/torrent", { method: "POST", body: form });
       setMsg(`种子已提交：${file.name}`);
+      onSubmitted?.();
     } catch (err) {
       setError(errMsg(err));
     } finally {
@@ -111,7 +119,7 @@ export default function SubmitPage() {
   }
 
   return (
-    <div className="stack">
+    <>
       <section className="panel submit-panel">
         <button
           type="button"
@@ -135,24 +143,28 @@ export default function SubmitPage() {
             aria-label="链接"
           />
 
-          <div className="path-select-row">
-            <span className="path-select-label">下载路径</span>
-            <select
-              className="path-select"
-              value={pathId}
-              onChange={(e) => setPathId(e.target.value)}
-              aria-label="下载路径"
-            >
-              <option value="">默认（云下载）</option>
-              {users
-                .filter((u) => u.path_id.trim() !== "")
-                .map((u) => (
-                  <option key={u.id} value={u.path_id}>
-                    {pathLabel(u)}
-                  </option>
-                ))}
-            </select>
-          </div>
+          {role === "admin" ? (
+            <div className="path-select-row">
+              <span className="path-select-label">下载路径</span>
+              <select
+                className="path-select"
+                value={pathId}
+                onChange={(e) => setPathId(e.target.value)}
+                aria-label="下载路径"
+              >
+                <option value="">默认（云下载）</option>
+                {users
+                  .filter((u) => u.path_id.trim() !== "")
+                  .map((u) => (
+                    <option key={u.id} value={u.path_id}>
+                      {pathLabel(u)}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          ) : (
+            <p className="muted">下载路径：按账号绑定目录强制写入</p>
+          )}
 
           <div className="submit-actions">
             <button
@@ -182,6 +194,6 @@ export default function SubmitPage() {
 
       {msg ? <div className="msg ok">{msg}</div> : null}
       {error ? <div className="msg error">{error}</div> : null}
-    </div>
+    </>
   );
 }

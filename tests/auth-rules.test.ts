@@ -6,7 +6,6 @@ import { setEphemeralSetting, setSetting } from "../src/lib/settings";
 import {
   ensureSchema,
   testEnv,
-  parseSetCookie,
   getCookieFromResponse,
   fakeIdToken,
 } from "./helpers";
@@ -132,7 +131,7 @@ describe("auth rules: setup, password login, session", () => {
     expect(state.oidcConfigured).toBe(false);
 
     const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
-    const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+    const cookieVal = getCookieFromResponse(loginRes, "admin_session");
     const res = await app.request(
       "/admin/api/security/password-login",
       {
@@ -170,16 +169,14 @@ describe("auth rules: setup, password login, session", () => {
 
     const res = await loginPassword(e, "admin", "Admin-Pass1!");
     expect(res.status).toBe(200);
-    const setCookie = res.headers.get("Set-Cookie");
-    expect(setCookie).toBeTruthy();
-    expect(parseSetCookie(setCookie)).toBeTruthy();
+    expect(getCookieFromResponse(res, "admin_session")).toBeTruthy();
   });
 
   it("POST /admin/api/security/password changes password after verifying current", async () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "Admin-Pass1!");
     const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
-    const cookie = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+    const cookie = getCookieFromResponse(loginRes, "admin_session");
 
     const wrong = await app.request(
       "/admin/api/security/password",
@@ -262,7 +259,7 @@ describe("auth rules: setup, password login, session", () => {
 
     const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
     expect(loginRes.status).toBe(200);
-    const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+    const cookieVal = getCookieFromResponse(loginRes, "admin_session");
     expect(cookieVal).toBeTruthy();
 
     const res = await app.request(
@@ -288,7 +285,7 @@ describe("auth rules: setup, password login, session", () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "Admin-Pass1!");
     const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
-    const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+    const cookieVal = getCookieFromResponse(loginRes, "admin_session");
 
     const logoutRes = await app.request(
       "/admin/api/logout",
@@ -356,7 +353,7 @@ describe("auth rules: Passkey guards", () => {
     expect(state.passkeyConfigured).toBe(true);
 
     const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
-    const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+    const cookieVal = getCookieFromResponse(loginRes, "admin_session");
 
     const res = await app.request(
       "/admin/api/security/password-login",
@@ -383,7 +380,7 @@ describe("auth rules: Passkey guards", () => {
     const { id } = await insertPasskeyFixture(e);
 
     const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
-    const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+    const cookieVal = getCookieFromResponse(loginRes, "admin_session");
     expect(cookieVal).toBeTruthy();
 
     // Disable password now that we have a session (passkey is the alternate)
@@ -425,7 +422,7 @@ describe("auth rules: Passkey guards", () => {
     const { id } = await insertPasskeyFixture(e);
 
     const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
-    const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+    const cookieVal = getCookieFromResponse(loginRes, "admin_session");
 
     const res = await app.request(`/admin/api/passkey/${id}`, {
       method: "DELETE",
@@ -457,7 +454,7 @@ describe("auth rules: OIDC", () => {
 
   async function sessionCookie(e: Env): Promise<string> {
     const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
-    const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+    const cookieVal = getCookieFromResponse(loginRes, "admin_session");
     if (!cookieVal) throw new Error("missing session cookie");
     return cookieVal;
   }

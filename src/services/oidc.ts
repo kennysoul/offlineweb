@@ -53,6 +53,7 @@ type OidcAttemptPayload = {
   state: string;
   mode: "bind" | "login";
   adminId?: string;
+  userId?: string;
 };
 
 const discoveryCache = new Map<string, OidcEndpoints>();
@@ -327,7 +328,7 @@ export async function beginOidcLogin(
 
 export async function beginOidcBind(
   env: Env,
-  adminId: string
+  account: { adminId: string } | { userId: string }
 ): Promise<
   | { ok: true; url: string; attemptId: string }
   | { ok: false; error: string }
@@ -341,7 +342,9 @@ export async function beginOidcBind(
   const attemptId = await storeOidcAttempt(env.DB, {
     state: oauthState,
     mode: "bind",
-    adminId,
+    ...("adminId" in account
+      ? { adminId: account.adminId }
+      : { userId: account.userId }),
   });
 
   try {
@@ -385,15 +388,17 @@ async function resolveSubFromTokenResponse(
   return null;
 }
 
+export type OidcComplete =
+  | { ok: true; mode: "bind" | "login"; role: "admin"; adminId: string }
+  | { ok: true; mode: "bind" | "login"; role: "user"; userId: string }
+  | { ok: false; error: string };
+
 export async function completeOidcCallback(
   env: Env,
   code: string,
   state: string,
   attemptId: string
-): Promise<
-  | { ok: true; mode: "bind" | "login"; adminId: string }
-  | { ok: false; error: string }
-> {
+): Promise<OidcComplete> {
   const attempt = await consumeOidcAttempt(env.DB, attemptId);
   if (!attempt || attempt.state !== state) {
     return { ok: false, error: "invalid_state" };
@@ -454,29 +459,55 @@ export async function completeOidcCallback(
   }
 
   if (attempt.mode === "bind") {
-    if (!attempt.adminId) {
-      return { ok: false, error: "invalid_bind_attempt" };
+    if (attempt.adminId) {
+      await setSetting(env.DB, SETTING_BOUND_SUB, sub);
+      await setSetting(env.DB, SETTING_BOUND_ADMIN_ID, attempt.adminId);
+      await setSetting(env.DB, SETTING_ENABLED, "true");
+      await deleteSetting(env.DB, "pauth_enabled");
+      await deleteSetting(env.DB, "pauth_bound_sub");
+      await deleteSetting(env.DB, "pauth_bound_admin_id");
+      return { ok: true, mode: "bind", role: "admin", adminId: attempt.adminId };
     }
-    await setSetting(env.DB, SETTING_BOUND_SUB, sub);
-    await setSetting(env.DB, SETTING_BOUND_ADMIN_ID, attempt.adminId);
-    await setSetting(env.DB, SETTING_ENABLED, "true");
-    // Clear legacy enable/bind keys
-    await deleteSetting(env.DB, "pauth_enabled");
-    await deleteSetting(env.DB, "pauth_bound_sub");
-    await deleteSetting(env.DB, "pauth_bound_admin_id");
-    return { ok: true, mode: "bind", adminId: attempt.adminId };
+    if (attempt.userId) {
+      if (!(await isOidcConfigured(env.DB))) {
+        return { ok: false, error: "oidc_not_configured" };
+      }
+      await env.DB.prepare(
+        `UPDATE api_users SET oidc_sub = ?1, updated_at = ?2 WHERE id = ?3`
+      )
+        .bind(sub, Math.floor(Date.now() / 1000), attempt.userId)
+        .run();
+      return { ok: true, mode: "bind", role: "user", userId: attempt.userId };
+    }
+    return { ok: false, error: "invalid_bind_attempt" };
+  }
+
+  if (!(await hasOidcClientConfig(env.DB))) {
+    return { ok: false, error: "oidc_not_configured" };
   }
 
   const [boundSub, boundAdminId] = await Promise.all([
     getSettingMigrated(env.DB, SETTING_BOUND_SUB),
     getSettingMigrated(env.DB, SETTING_BOUND_ADMIN_ID),
   ]);
-  if (!boundSub || !boundAdminId || boundSub !== sub) {
-    return { ok: false, error: "sub_not_bound" };
-  }
-  if (!(await isOidcConfigured(env.DB))) {
-    return { ok: false, error: "oidc_not_configured" };
+  if (
+    boundSub &&
+    boundAdminId &&
+    boundSub === sub &&
+    (await isOidcConfigured(env.DB))
+  ) {
+    return { ok: true, mode: "login", role: "admin", adminId: boundAdminId };
   }
 
-  return { ok: true, mode: "login", adminId: boundAdminId };
+  const user = await env.DB.prepare(
+    `SELECT id FROM api_users
+     WHERE oidc_sub = ?1 AND enabled = 1 AND web_login_enabled = 1`
+  )
+    .bind(sub)
+    .first<{ id: string }>();
+  if (user && (await isOidcConfigured(env.DB))) {
+    return { ok: true, mode: "login", role: "user", userId: user.id };
+  }
+
+  return { ok: false, error: "sub_not_bound" };
 }

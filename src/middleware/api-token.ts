@@ -34,10 +34,27 @@ export const requireApiToken = createMiddleware<{
     .bind(tokenHash)
     .first<ApiUserRow>();
 
-  if (!row || row.enabled !== 1) {
+  if (row && row.enabled === 1) {
+    c.set("apiUser", row);
+    await next();
+    return;
+  }
+
+  const admin = await c.env.DB.prepare(
+    `SELECT id, username, path_id FROM admins WHERE token_hash = ?1`
+  )
+    .bind(tokenHash)
+    .first<{ id: string; username: string; path_id: string | null }>();
+
+  if (!admin) {
     return c.json({ error: "unauthorized" }, 401);
   }
 
-  c.set("apiUser", row);
+  c.set("apiUser", {
+    id: admin.id,
+    name: admin.username,
+    path_id: admin.path_id ?? "",
+    enabled: 1,
+  });
   await next();
 });

@@ -8,6 +8,10 @@ type Props = {
 };
 
 export default function Login({ state, onDone }: Props) {
+  const hasPasskey = state.passkeyConfigured;
+  const hasOidc = state.oidcConfigured;
+  // If neither Passkey nor OIDC is available, open password form by default.
+  const [showPassword, setShowPassword] = useState(!hasPasskey && !hasOidc);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -54,9 +58,40 @@ export default function Login({ state, onDone }: Props) {
   return (
     <div className="center-card panel">
       <h1>登录</h1>
-      <p className="muted">offlineweb 管理端</p>
+      <p className="muted">离线任务管理</p>
       <div className="stack">
-        {state.passwordLoginEnabled ? (
+        {hasPasskey ? (
+          <button type="button" disabled={busy} onClick={() => void loginPasskey()}>
+            使用 Passkey 登录
+          </button>
+        ) : null}
+
+        {hasOidc ? (
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => {
+              window.location.href = "/admin/api/login/oidc/start";
+            }}
+          >
+            使用 OIDC 登录
+          </button>
+        ) : null}
+
+        <button
+          type="button"
+          className="login-toggle-password"
+          aria-expanded={showPassword}
+          aria-label={showPassword ? "隐藏密码登录" : "显示密码登录"}
+          title={showPassword ? "隐藏密码登录" : "显示密码登录"}
+          disabled={busy}
+          onClick={() => setShowPassword((v) => !v)}
+        >
+          {showPassword ? "🔺" : "🔻"}
+        </button>
+
+        {showPassword ? (
           <form className="stack" onSubmit={loginPassword}>
             <label>
               用户名
@@ -81,33 +116,6 @@ export default function Login({ state, onDone }: Props) {
               密码登录
             </button>
           </form>
-        ) : (
-          <p className="muted">密码登录已关闭</p>
-        )}
-
-        {state.passkeyConfigured ? (
-          <button type="button" className="secondary" disabled={busy} onClick={loginPasskey}>
-            使用 Passkey 登录
-          </button>
-        ) : null}
-
-        {state.oidcConfigured ? (
-          <button
-            type="button"
-            className="secondary"
-            disabled={busy}
-            onClick={() => {
-              window.location.href = "/admin/api/login/oidc/start";
-            }}
-          >
-            使用 OIDC 登录
-          </button>
-        ) : null}
-
-        {!state.passwordLoginEnabled &&
-        !state.passkeyConfigured &&
-        !state.oidcConfigured ? (
-          <div className="msg error">没有可用的登录方式</div>
         ) : null}
 
         {error ? <div className="msg error">{error}</div> : null}

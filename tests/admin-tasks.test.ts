@@ -3,7 +3,8 @@ import { env } from "cloudflare:test";
 import type { Env } from "../src/env";
 import app from "../src/index";
 import { save115Cookies, clear115Cookies } from "../src/lib/cookies-115";
-import { ensureSchema, testEnv, parseSetCookie } from "./helpers";
+import { createUserSession } from "../src/lib/session";
+import { ensureSchema, testEnv, getCookieFromResponse } from "./helpers";
 
 declare module "cloudflare:test" {
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -44,7 +45,7 @@ async function sessionCookie(e: Env): Promise<string> {
     },
     e
   );
-  const val = parseSetCookie(res.headers.get("Set-Cookie"));
+  const val = getCookieFromResponse(res, "admin_session");
   if (!val) throw new Error("missing session");
   return val;
 }
@@ -187,6 +188,61 @@ describe("admin task APIs", () => {
     expect(body.ok).toBe(true);
     expect(body.total).toBe(3);
     expect(body.tasks).toHaveLength(1);
+  });
+
+  it("GET /admin/api/tasks filters by user path_id for web users", async () => {
+    const e = testEnv();
+    await setupAdmin(e);
+    const adminCookie = await sessionCookie(e);
+    await save115Cookies(e, { UID: "1234567_D1_100", CID: "c", SEID: "s" });
+
+    const createRes = await app.request(
+      "/admin/api/users",
+      {
+        method: "POST",
+        headers: {
+          Cookie: `admin_session=${adminCookie}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: "cid-user",
+          path_id: "cid-mine",
+          web_login_enabled: true,
+          password: "User-Pass1!",
+        }),
+      },
+      e
+    );
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { id: string };
+
+    const userSid = await createUserSession(e, created.id);
+    mock115({
+      lists: () => ({
+        state: true,
+        tasks: [
+          { info_hash: "a", name: "mine", wp_path_id: "cid-mine" },
+          { info_hash: "b", name: "other", wp_path_id: "cid-other" },
+          { info_hash: "c", name: "default", wp_path_id: "" },
+        ],
+        total: 3,
+      }),
+    });
+
+    const res = await app.request(
+      "/admin/api/tasks",
+      { headers: { Cookie: `user_session=${userSid}` } },
+      e
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      tasks: { info_hash: string }[];
+      total: number;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.total).toBe(1);
+    expect(body.tasks.map((t) => t.info_hash)).toEqual(["a"]);
   });
 
   it("POST /admin/api/tasks passes path override to add_task_url", async () => {

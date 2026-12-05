@@ -1,5 +1,16 @@
-import { useEffect, useState } from "react";
-import { api, errMsg } from "../api";
+import { useCallback, useEffect, useState } from "react";
+import {
+  api,
+  cookieNavFromError,
+  errMsg,
+  type CookieNavStatus,
+} from "../api";
+import SubmitPage from "./Submit";
+
+type Props = {
+  role?: "admin" | "user";
+  onCookieValidityChange?: (status: CookieNavStatus) => void;
+};
 
 type Task = {
   info_hash?: string;
@@ -15,8 +26,8 @@ type Task = {
 };
 
 /**
- * UI filter keys. 115 task_lists uses a different status enum than task.status:
- * all=0, wait=1, downloading=2, finished=3, failed=4 (see 115 plus modules/tasks.js).
+ * UI filter keys. List API status enum:
+ * all=0, wait=1, downloading=2, finished=3, failed=4
  */
 const STATUS_TABS: {
   key: "all" | "downloading" | "finished" | "failed";
@@ -29,22 +40,52 @@ const STATUS_TABS: {
   { key: "failed", label: "失败", apiStatus: 4 },
 ];
 
-/** Same mapping as 115 plus popup.js normalizeTaskStatus (task.status field). */
+/**
+ * Per-task status from 115 task_lists (same as 115 Plus Evo):
+ * 0=等待中, 1=下载中, 2=已完成, 4=找资源, -1=失败.
+ * Fresh -1 without errmsg is often still settling — show 处理中 briefly.
+ */
 function normalizeTaskStatus(task: Task): {
   key: "finished" | "downloading" | "failed" | "unknown";
   label: string;
   cls: string;
 } {
-  const raw = Number(task.status ?? task.state ?? -999);
-  const percent = Number(task.percent ?? task.progress ?? task.percentDone ?? 0);
-  const hasError = Boolean(
-    task.errmsg || task.error_msg || task.fail_code || task.failed_code
-  );
+  const raw = Number(task.status ?? -999);
+  const percent = Number(task.percentDone ?? task.percent ?? task.progress ?? 0);
+  const err = String(task.errmsg ?? task.error_msg ?? "").trim();
+  const addRaw = Number(task.add_time ?? task.addtime ?? 0);
+  const addSec = addRaw > 1e12 ? addRaw / 1000 : addRaw;
+  const ageSec = addSec > 0 ? Date.now() / 1000 - addSec : Number.POSITIVE_INFINITY;
 
-  if (raw === 2) {
+  if (raw === 2 || percent >= 100) {
     return { key: "finished", label: "已完成", cls: "task-status-finished" };
   }
-  if (raw === 1) {
+  if (raw === -1) {
+    // Brand-new rows sometimes flip -1 before real progress starts.
+    if (!err && ageSec < 90) {
+      return {
+        key: "downloading",
+        label: "处理中",
+        cls: "task-status-downloading",
+      };
+    }
+    return {
+      key: "failed",
+      label: err ? `失败（${err}）` : "失败",
+      cls: "task-status-failed",
+    };
+  }
+  if (raw === 0) {
+    return { key: "downloading", label: "等待中", cls: "task-status-downloading" };
+  }
+  if (raw === 4) {
+    return {
+      key: "downloading",
+      label: "找资源中",
+      cls: "task-status-downloading",
+    };
+  }
+  if (raw === 1 || percent > 0) {
     const pct = percent > 0 ? ` ${percent}%` : "";
     return {
       key: "downloading",
@@ -52,23 +93,13 @@ function normalizeTaskStatus(task: Task): {
       cls: "task-status-downloading",
     };
   }
-  if (raw === -1 || raw === 0 || hasError) {
-    return { key: "failed", label: "失败", cls: "task-status-failed" };
-  }
-  if (percent >= 100) {
-    return { key: "finished", label: "已完成", cls: "task-status-finished" };
-  }
-  if (percent > 0) {
-    return {
-      key: "downloading",
-      label: `下载中 ${percent}%`,
-      cls: "task-status-downloading",
-    };
-  }
   return { key: "unknown", label: "未知", cls: "task-status-unknown" };
 }
 
-export default function TasksPage() {
+export default function TasksPage({
+  role = "admin",
+  onCookieValidityChange,
+}: Props) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [total, setTotal] = useState(0);
   const [filter, setFilter] = useState<(typeof STATUS_TABS)[number]["key"]>("all");
@@ -77,42 +108,54 @@ export default function TasksPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function load(
-    nextPage = page,
-    nextFilter: (typeof STATUS_TABS)[number]["key"] = filter
-  ) {
-    setBusy(true);
-    setError("");
-    try {
-      // task_lists status enum: 0=all 2=downloading 3=finished 4=failed
-      const tab = STATUS_TABS.find((t) => t.key === nextFilter) ?? STATUS_TABS[0];
-      const qs = new URLSearchParams({
-        page: String(nextPage),
-        limit: "50",
-        status: String(tab.apiStatus),
-      });
-      const data = await api<{ tasks: Task[]; total: number }>(
-        `/admin/api/tasks?${qs}`
-      );
-      const list = data.tasks ?? [];
-      // Extra client filter in case 115 ignores/mismatches the list status param.
-      const filtered =
-        nextFilter === "all"
-          ? list
-          : list.filter((t) => normalizeTaskStatus(t).key === nextFilter);
-      setTasks(filtered);
-      setTotal(data.total ?? filtered.length);
-    } catch (err) {
-      setError(errMsg(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
+  const load = useCallback(
+    async (
+      nextPage = page,
+      nextFilter: (typeof STATUS_TABS)[number]["key"] = filter
+    ) => {
+      setBusy(true);
+      setError("");
+      try {
+        const tab =
+          STATUS_TABS.find((t) => t.key === nextFilter) ?? STATUS_TABS[0];
+        const qs = new URLSearchParams({
+          page: String(nextPage),
+          limit: "50",
+          status: String(tab.apiStatus),
+        });
+        const data = await api<{ tasks: Task[]; total: number }>(
+          `/admin/api/tasks?${qs}`
+        );
+        const list = data.tasks ?? [];
+        const filtered =
+          nextFilter === "all"
+            ? list
+            : list.filter((t) => normalizeTaskStatus(t).key === nextFilter);
+        setTasks(filtered);
+        setTotal(data.total ?? filtered.length);
+        onCookieValidityChange?.("ok");
+      } catch (err) {
+        setError(errMsg(err));
+        onCookieValidityChange?.(cookieNavFromError(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [filter, onCookieValidityChange, page]
+  );
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  function refreshAfterSubmit() {
+    setFilter("all");
+    setPage(1);
+    void load(1, "all");
+    // 115 status often settles a moment after add_task_url returns ok.
+    window.setTimeout(() => void load(1, "all"), 1500);
+    window.setTimeout(() => void load(1, "all"), 4000);
+  }
 
   async function retry(hash: string) {
     setBusy(true);
@@ -168,28 +211,19 @@ export default function TasksPage() {
   }
 
   return (
-    <div className="stack">
-      <section className="panel">
-        <h2>离线任务</h2>
-        <div className="toolbar">
-          <div className="status-tabs" role="tablist" aria-label="状态过滤">
-            {STATUS_TABS.map((tab) => (
-              <button
-                key={tab.key}
-                type="button"
-                role="tab"
-                aria-selected={filter === tab.key}
-                className={filter === tab.key ? "active" : undefined}
-                disabled={busy}
-                onClick={() => {
-                  setFilter(tab.key);
-                  setPage(1);
-                  void load(1, tab.key);
-                }}
-              >
-                {tab.label}
-              </button>
-            ))}
+    <div className="stack tasks-page">
+      <SubmitPage
+        role={role}
+        onSubmitted={refreshAfterSubmit}
+      />
+
+      <section className="panel tasks-list-panel">
+        <div className="panel-head tasks-list-head">
+          <div>
+            <h2>任务列表</h2>
+            <p className="muted tasks-meta">
+              共 {total} 条 · 第 {page} 页
+            </p>
           </div>
           <div className="toolbar-actions">
             <button
@@ -202,21 +236,41 @@ export default function TasksPage() {
             >
               刷新
             </button>
-            <button
-              type="button"
-              className="danger"
-              disabled={busy}
-              onClick={() => void clearAll()}
-            >
-              清空
-            </button>
+            {role === "admin" ? (
+              <button
+                type="button"
+                className="danger"
+                disabled={busy}
+                onClick={() => void clearAll()}
+              >
+                清空
+              </button>
+            ) : null}
           </div>
         </div>
-        <p className="muted">
-          共 {total} 条 · 第 {page} 页
-        </p>
+
+        <div className="status-tabs" role="tablist" aria-label="状态过滤">
+          {STATUS_TABS.map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={filter === tab.key}
+              className={filter === tab.key ? "active" : undefined}
+              disabled={busy}
+              onClick={() => {
+                setFilter(tab.key);
+                setPage(1);
+                void load(1, tab.key);
+              }}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
         {tasks.length === 0 ? (
-          <p className="muted">暂无任务（或 Cookie 未配置）</p>
+          <p className="muted tasks-empty">暂无任务（或 Cookie 未配置）</p>
         ) : (
           <div className="table-scroll">
             <table>
@@ -236,7 +290,16 @@ export default function TasksPage() {
                     <tr key={hash || i}>
                       <td>{String(t.name ?? t.file_name ?? "—")}</td>
                       <td>
-                        <span className={st.cls}>{st.label}</span>
+                        <span
+                          className={st.cls}
+                          title={`status=${String(t.status ?? "")}${
+                            t.errmsg || t.error_msg
+                              ? ` ${String(t.errmsg ?? t.error_msg)}`
+                              : ""
+                          }`}
+                        >
+                          {st.label}
+                        </span>
                       </td>
                       <td>
                         <code>{hash ? `${hash.slice(0, 10)}…` : "—"}</code>
@@ -268,7 +331,8 @@ export default function TasksPage() {
             </table>
           </div>
         )}
-        <div className="row">
+
+        <div className="row tasks-pager">
           <button
             type="button"
             className="secondary"
