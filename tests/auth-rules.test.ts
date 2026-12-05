@@ -227,3 +227,136 @@ describe("auth rules: setup, password login, session", () => {
     expect(res.status).toBe(401);
   });
 });
+
+/**
+ * Passkey guard tests use DB fixtures (no real authenticator / WebAuthn crypto).
+ * Full register/verify crypto is covered by @simplewebauthn/server; we lock
+ * the password-disable and last-alternate-login rules here.
+ */
+async function insertPasskeyFixture(
+  e: Env,
+  opts?: { id?: string; credentialId?: string }
+): Promise<{ id: string; adminId: string }> {
+  const admin = await e.DB.prepare("SELECT id FROM admins LIMIT 1").first<{
+    id: string;
+  }>();
+  if (!admin) throw new Error("no admin");
+  const id = opts?.id ?? crypto.randomUUID();
+  const credentialId = opts?.credentialId ?? `cred-${id}`;
+  await e.DB.prepare(
+    `INSERT INTO admin_passkeys (id, admin_id, name, credential_id, public_key, counter)
+     VALUES (?1, ?2, ?3, ?4, ?5, 0)`
+  )
+    .bind(id, admin.id, "test-key", credentialId, "fake-public-key-b64")
+    .run();
+  return { id, adminId: admin.id };
+}
+
+describe("auth rules: Passkey guards", () => {
+  beforeAll(async () => {
+    await ensureSchema(env.DB);
+  });
+
+  it("after Passkey registered, password login can be disabled", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "correct-password-123");
+    await insertPasskeyFixture(e);
+
+    const stateRes = await app.request("/api/system/state", {}, e);
+    const state = (await stateRes.json()) as { passkeyConfigured: boolean };
+    expect(state.passkeyConfigured).toBe(true);
+
+    const loginRes = await loginPassword(e, "admin", "correct-password-123");
+    const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+
+    const res = await app.request(
+      "/admin/api/security/password-login",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `admin_session=${cookieVal}`,
+        },
+        body: JSON.stringify({ enabled: false }),
+      },
+      e
+    );
+    expect(res.status).toBe(200);
+
+    const after = await app.request("/api/system/state", {}, e);
+    const body = (await after.json()) as { passwordLoginEnabled: boolean };
+    expect(body.passwordLoginEnabled).toBe(false);
+  });
+
+  it("DELETE last Passkey while password disabled and no pauth → 400", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "correct-password-123");
+    const { id } = await insertPasskeyFixture(e);
+
+    const loginRes = await loginPassword(e, "admin", "correct-password-123");
+    const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+    expect(cookieVal).toBeTruthy();
+
+    // Disable password now that we have a session (passkey is the alternate)
+    const disableRes = await app.request(
+      "/admin/api/security/password-login",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `admin_session=${cookieVal}`,
+        },
+        body: JSON.stringify({ enabled: false }),
+      },
+      e
+    );
+    expect(disableRes.status).toBe(200);
+
+    const res = await app.request(
+      `/admin/api/passkey/${id}`,
+      {
+        method: "DELETE",
+        headers: { Cookie: `admin_session=${cookieVal}` },
+      },
+      e
+    );
+    expect(res.status).toBe(400);
+    const err = (await res.json()) as { error: string };
+    expect(err.error).toBe("cannot_remove_last_login_method");
+
+    const count = await e.DB.prepare(
+      "SELECT COUNT(*) AS n FROM admin_passkeys"
+    ).first<{ n: number }>();
+    expect(count?.n).toBe(1);
+  });
+
+  it("DELETE Passkey allowed when password login still enabled", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "correct-password-123");
+    const { id } = await insertPasskeyFixture(e);
+
+    const loginRes = await loginPassword(e, "admin", "correct-password-123");
+    const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+
+    const res = await app.request(`/admin/api/passkey/${id}`, {
+      method: "DELETE",
+      headers: { Cookie: `admin_session=${cookieVal}` },
+    }, e);
+    expect(res.status).toBe(200);
+
+    const stateRes = await app.request("/api/system/state", {}, e);
+    const state = (await stateRes.json()) as { passkeyConfigured: boolean };
+    expect(state.passkeyConfigured).toBe(false);
+  });
+
+  it("register options requires admin session", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "correct-password-123");
+    const res = await app.request(
+      "/admin/api/passkey/register/options",
+      { method: "POST" },
+      e
+    );
+    expect(res.status).toBe(401);
+  });
+});

@@ -11,6 +11,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@hexagon/base64": "^2.0.4",
+    "@levischuck/tiny-cbor": "^0.4.2",
     "hono": "^4.7.2"
   },
   "devDependencies": {

@@ -22,3 +22,36 @@ export async function setSetting(
 export async function deleteSetting(db: D1Database, key: string): Promise<void> {
   await db.prepare("DELETE FROM settings WHERE key = ?1").bind(key).run();
 }
+
+/** Short-TTL value in settings (JSON `{ v, exp }`). Returns null if missing/expired. */
+export async function setEphemeralSetting(
+  db: D1Database,
+  key: string,
+  value: string,
+  ttlSeconds: number
+): Promise<void> {
+  const payload = JSON.stringify({
+    v: value,
+    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+  });
+  await setSetting(db, key, payload);
+}
+
+export async function consumeEphemeralSetting(
+  db: D1Database,
+  key: string
+): Promise<string | null> {
+  const raw = await getSetting(db, key);
+  await deleteSetting(db, key);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { v?: string; exp?: number };
+    if (typeof parsed.v !== "string" || typeof parsed.exp !== "number") {
+      return null;
+    }
+    if (parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    return parsed.v;
+  } catch {
+    return null;
+  }
+}
