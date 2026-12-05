@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { Env } from "../env";
 import { hashPassword } from "../lib/crypto";
-import { validatePasswordLength } from "../lib/password";
+import { validatePassword } from "../lib/password";
 import { getSystemState } from "../lib/system-state";
 
 const setup = new Hono<{ Bindings: Env }>();
@@ -25,9 +25,9 @@ setup.post("/api/setup", async (c) => {
     return c.json({ error: "username_and_password_required" }, 400);
   }
 
-  const lenCheck = validatePasswordLength(password);
-  if (!lenCheck.ok) {
-    return c.json({ error: lenCheck.error }, 400);
+  const strength = validatePassword(password);
+  if (!strength.ok) {
+    return c.json({ error: strength.error }, 400);
   }
 
   const { hashB64, saltB64 } = await hashPassword(password);

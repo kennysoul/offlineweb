@@ -24,7 +24,7 @@ async function setupAdmin(e: Env) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         username: "admin",
-        password: "correct-password-123",
+        password: "Admin-Pass1!",
       }),
     },
     e
@@ -39,7 +39,7 @@ async function sessionCookie(e: Env): Promise<string> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         username: "admin",
-        password: "correct-password-123",
+        password: "Admin-Pass1!",
       }),
     },
     e

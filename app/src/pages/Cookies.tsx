@@ -248,7 +248,7 @@ export default function CookiesPage({ onValidityChange }: Props) {
               disabled={busy}
               onClick={() => applyQuickUpdate()}
             >
-              更新到左侧
+              更新
             </button>
             <button
               type="button"

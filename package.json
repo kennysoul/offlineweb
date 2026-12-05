@@ -10,7 +10,8 @@
     "build": "npm run build:app && npm run typecheck",
     "test": "WRANGLER_LOG=none vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p app"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p app",
+    "reset-admin-password": "node scripts/reset-admin-password.mjs"
   },
   "dependencies": {
     "@hexagon/base64": "^2.0.4",

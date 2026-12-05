@@ -19,7 +19,7 @@ declare module "cloudflare:test" {
 async function setupAdmin(
   e: Env,
   username = "admin",
-  password = "correct-password-123"
+  password = "Admin-Pass1!"
 ) {
   return app.request(
     "/api/setup",
@@ -65,12 +65,19 @@ describe("auth rules: setup, password login, session", () => {
     expect(body.oidcConfigured).toBe(false);
   });
 
-  it("POST /api/setup rejects password shorter than 8", async () => {
+  it("POST /api/setup rejects weak passwords", async () => {
     const e = testEnv();
-    const res = await setupAdmin(e, "admin", "short");
-    expect(res.status).toBe(400);
-    const err = (await res.json()) as { error: string };
-    expect(err.error).toBe("password_too_short");
+    const short = await setupAdmin(e, "admin", "short");
+    expect(short.status).toBe(400);
+    expect(((await short.json()) as { error: string }).error).toBe(
+      "password_too_short"
+    );
+
+    const weak = await setupAdmin(e, "admin", "alllowercase1!");
+    expect(weak.status).toBe(400);
+    expect(((await weak.json()) as { error: string }).error).toBe(
+      "password_complexity"
+    );
   });
 
   it("POST /api/setup creates admin and state becomes ACTIVE", async () => {
@@ -94,10 +101,10 @@ describe("auth rules: setup, password login, session", () => {
 
   it("second POST /api/setup returns 400 already_setup and state stays ACTIVE", async () => {
     const e = testEnv();
-    const first = await setupAdmin(e, "admin", "correct-password-123");
+    const first = await setupAdmin(e, "admin", "Admin-Pass1!");
     expect(first.status).toBe(200);
 
-    const second = await setupAdmin(e, "other", "another-password-456");
+    const second = await setupAdmin(e, "other", "Other-Pass2!");
     expect(second.status).toBe(400);
     const err = (await second.json()) as { error: string };
     expect(err.error).toBe("already_setup");
@@ -107,24 +114,24 @@ describe("auth rules: setup, password login, session", () => {
     expect(body.state).toBe("ACTIVE");
 
     // Original admin still works; second username was not created
-    expect((await loginPassword(e, "admin", "correct-password-123")).status).toBe(
+    expect((await loginPassword(e, "admin", "Admin-Pass1!")).status).toBe(
       200
     );
-    expect((await loginPassword(e, "other", "another-password-456")).status).toBe(
+    expect((await loginPassword(e, "other", "Other-Pass2!")).status).toBe(
       401
     );
   });
 
   it("bare oidc_issuer does not count as oidcConfigured / alternate login", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     await setSetting(e.DB, "oidc_issuer", "https://auth.example.com");
 
     const stateRes = await app.request("/api/system/state", {}, e);
     const state = (await stateRes.json()) as { oidcConfigured: boolean };
     expect(state.oidcConfigured).toBe(false);
 
-    const loginRes = await loginPassword(e, "admin", "correct-password-123");
+    const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
     const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
     const res = await app.request(
       "/admin/api/security/password-login",
@@ -143,7 +150,7 @@ describe("auth rules: setup, password login, session", () => {
 
   it("password login with wrong password returns 401", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
 
     const res = await loginPassword(e, "admin", "wrong-password");
     expect(res.status).toBe(401);
@@ -151,29 +158,97 @@ describe("auth rules: setup, password login, session", () => {
 
   it("password login with unknown username returns 401", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
 
-    const res = await loginPassword(e, "nobody", "correct-password-123");
+    const res = await loginPassword(e, "nobody", "Admin-Pass1!");
     expect(res.status).toBe(401);
   });
 
   it("password login succeeds and sets session cookie", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
 
-    const res = await loginPassword(e, "admin", "correct-password-123");
+    const res = await loginPassword(e, "admin", "Admin-Pass1!");
     expect(res.status).toBe(200);
     const setCookie = res.headers.get("Set-Cookie");
     expect(setCookie).toBeTruthy();
     expect(parseSetCookie(setCookie)).toBeTruthy();
   });
 
+  it("POST /admin/api/security/password changes password after verifying current", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "Admin-Pass1!");
+    const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
+    const cookie = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+
+    const wrong = await app.request(
+      "/admin/api/security/password",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `admin_session=${cookie}`,
+        },
+        body: JSON.stringify({
+          currentPassword: "wrong-password",
+          newPassword: "New-Pass3!a",
+        }),
+      },
+      e
+    );
+    expect(wrong.status).toBe(401);
+
+    const short = await app.request(
+      "/admin/api/security/password",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `admin_session=${cookie}`,
+        },
+        body: JSON.stringify({
+          currentPassword: "Admin-Pass1!",
+          newPassword: "short",
+        }),
+      },
+      e
+    );
+    expect(short.status).toBe(400);
+    expect(((await short.json()) as { error: string }).error).toBe(
+      "password_too_short"
+    );
+
+    const ok = await app.request(
+      "/admin/api/security/password",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `admin_session=${cookie}`,
+        },
+        body: JSON.stringify({
+          currentPassword: "Admin-Pass1!",
+          newPassword: "New-Pass3!a",
+        }),
+      },
+      e
+    );
+    expect(ok.status).toBe(200);
+
+    expect(
+      (await loginPassword(e, "admin", "Admin-Pass1!")).status
+    ).toBe(401);
+    expect((await loginPassword(e, "admin", "New-Pass3!a")).status).toBe(
+      200
+    );
+  });
+
   it("passwordLoginEnabled=false → password login returns 403", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     await setSetting(e.DB, "password_login_enabled", "false");
 
-    const res = await loginPassword(e, "admin", "correct-password-123");
+    const res = await loginPassword(e, "admin", "Admin-Pass1!");
     expect(res.status).toBe(403);
 
     const stateRes = await app.request("/api/system/state", {}, e);
@@ -183,9 +258,9 @@ describe("auth rules: setup, password login, session", () => {
 
   it("cannot disable password login when no Passkey/OIDC → 400", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
 
-    const loginRes = await loginPassword(e, "admin", "correct-password-123");
+    const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
     expect(loginRes.status).toBe(200);
     const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
     expect(cookieVal).toBeTruthy();
@@ -211,8 +286,8 @@ describe("auth rules: setup, password login, session", () => {
 
   it("logout clears session", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
-    const loginRes = await loginPassword(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
+    const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
     const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
 
     const logoutRes = await app.request(
@@ -273,14 +348,14 @@ describe("auth rules: Passkey guards", () => {
 
   it("after Passkey registered, password login can be disabled", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     await insertPasskeyFixture(e);
 
     const stateRes = await app.request("/api/system/state", {}, e);
     const state = (await stateRes.json()) as { passkeyConfigured: boolean };
     expect(state.passkeyConfigured).toBe(true);
 
-    const loginRes = await loginPassword(e, "admin", "correct-password-123");
+    const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
     const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
 
     const res = await app.request(
@@ -304,10 +379,10 @@ describe("auth rules: Passkey guards", () => {
 
   it("DELETE last Passkey while password disabled and no OIDC → 400", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     const { id } = await insertPasskeyFixture(e);
 
-    const loginRes = await loginPassword(e, "admin", "correct-password-123");
+    const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
     const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
     expect(cookieVal).toBeTruthy();
 
@@ -346,10 +421,10 @@ describe("auth rules: Passkey guards", () => {
 
   it("DELETE Passkey allowed when password login still enabled", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     const { id } = await insertPasskeyFixture(e);
 
-    const loginRes = await loginPassword(e, "admin", "correct-password-123");
+    const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
     const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
 
     const res = await app.request(`/admin/api/passkey/${id}`, {
@@ -365,7 +440,7 @@ describe("auth rules: Passkey guards", () => {
 
   it("register options requires admin session", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     const res = await app.request(
       "/admin/api/passkey/register/options",
       { method: "POST" },
@@ -381,7 +456,7 @@ describe("auth rules: OIDC", () => {
   });
 
   async function sessionCookie(e: Env): Promise<string> {
-    const loginRes = await loginPassword(e, "admin", "correct-password-123");
+    const loginRes = await loginPassword(e, "admin", "Admin-Pass1!");
     const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
     if (!cookieVal) throw new Error("missing session cookie");
     return cookieVal;
@@ -491,7 +566,7 @@ describe("auth rules: OIDC", () => {
 
   it("GET /admin/api/login/oidc/start without config → 400", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
 
     const res = await app.request("/admin/api/login/oidc/start", {}, e);
     expect(res.status).toBe(400);
@@ -501,7 +576,7 @@ describe("auth rules: OIDC", () => {
 
   it("PUT oidc does not enable; password cannot be disabled until bind", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     const cookie = await sessionCookie(e);
 
     const putRes = await putOidc(e, cookie, {
@@ -540,7 +615,7 @@ describe("auth rules: OIDC", () => {
 
   it("unbound login callback rejects even after successful token exchange", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     const cookie = await sessionCookie(e);
     await putOidc(e, cookie, {
       issuer: "https://auth.example.com",
@@ -577,7 +652,7 @@ describe("auth rules: OIDC", () => {
 
   it("bind then matching sub logs in; mismatched sub rejected", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     const cookie = await sessionCookie(e);
     await putOidc(e, cookie, {
       issuer: "https://auth.example.com",
@@ -680,7 +755,7 @@ describe("auth rules: OIDC", () => {
 
   it("OIDC attempt cookies are isolated (second start does not clobber first)", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     const cookie = await sessionCookie(e);
     await putOidc(e, cookie, {
       issuer: "https://auth.example.com",
@@ -722,7 +797,7 @@ describe("auth rules: OIDC", () => {
 
   it("CSRF rejects mutating /admin/api with bad Origin", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     const cookie = await sessionCookie(e);
 
     const res = await app.request(
@@ -745,7 +820,7 @@ describe("auth rules: OIDC", () => {
 
   it("DELETE oidc while password disabled and no Passkey → 400", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     const cookie = await sessionCookie(e);
     await putOidc(e, cookie, {
       issuer: "https://auth.example.com",
@@ -784,7 +859,7 @@ describe("auth rules: OIDC", () => {
 
   it("DELETE oidc allowed when password login still enabled", async () => {
     const e = testEnv();
-    await setupAdmin(e, "admin", "correct-password-123");
+    await setupAdmin(e, "admin", "Admin-Pass1!");
     const cookie = await sessionCookie(e);
     await putOidc(e, cookie, {
       issuer: "https://auth.example.com",

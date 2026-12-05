@@ -411,7 +411,7 @@ export async function clearTasks(
 
 /**
  * 115 plus `verifyCookieValidity` (edit.js):
- * GET ac=space → valid iff `data.state === true` (does not require sign).
+ * GET ac=space → valid when state is true/1 (does not require sign).
  */
 export async function verify115Cookies(
   env: Env
@@ -423,7 +423,7 @@ export async function verify115Cookies(
   if (!space.ok) {
     return { ok: false, message: "cookie_invalid" };
   }
-  if (space.data.state === true) {
+  if (space.data.state === true || space.data.state === 1) {
     return { ok: true };
   }
   return { ok: false, message: "cookie_invalid" };

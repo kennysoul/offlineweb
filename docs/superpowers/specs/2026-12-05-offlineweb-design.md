@@ -6,7 +6,7 @@
 
 ## 1. 目标
 
-自托管的 **115 离线下载** 服务：管理员用网页管 Cookie / 用户 / 任务；普通用户只用 API Token（如 Tampermonkey）提交磁力 / 电驴 / 种子。
+自托管的 **网盘离线下载** 服务：管理员用网页管 Cookie / 用户 / 任务；普通用户只用 API Token（如 Tampermonkey）提交磁力 / 电驴 / 种子。
 
 | 项 | 决定 |
 |----|------|
@@ -19,14 +19,14 @@
 
 ### 要做
 
-- 管理员：115 Cookie（粘贴 / 扫码）、API 用户与 Token、离线任务、手动提交
+- 管理员：网盘 Cookie（粘贴 / 扫码）、API 用户与 Token、离线任务、手动提交
 - 普通用户：仅 Bearer API；强制落到管理员分配的目录 CID
-- 全站共用一套 115 Cookie；用户之间只区分保存目录
+- 全站共用一套 网盘 Cookie；用户之间只区分保存目录
 - 管理员登录：初始化用户名+密码；可再绑定 Passkey、OIDC；密码登录可开关
 
 ### 不做（v1）
 
-- 每用户独立 115 账号
+- 每用户独立 网盘账号
 - 普通用户访问任何网页或管理接口
 - 普通用户查/删/重试离线任务（避免看见全盘任务）
 - 开放注册
@@ -38,7 +38,7 @@
 ```text
 管理员浏览器 ──密码 / Passkey / OIDC──► offline.example.com（本站 session）
 Tampermonkey ──Bearer Token──────────► offline.example.com /api/v1/*
-Worker ──────Cookie + 115Browser UA──► 115.com 离线接口
+Worker ──────Cookie + 官方客户端 UA──► 网盘离线下载接口
 （可选）OIDC IdP ◄── Discovery ── offline.example.com
 ```
 
@@ -100,15 +100,15 @@ Worker ──────Cookie + 115Browser UA──► 115.com 离线接口
 
 - 仅管理员在网页创建；**不能**登录任何页面
 - 只认 `Authorization: Bearer <token>`
-- 每用户恰好一个 `path_id`（115 目录 CID）；多用户可共享同一 CID
+- 每用户恰好一个 `path_id`（网盘目录 CID）；多用户可共享同一 CID
 - 提交任务时忽略客户端传入的路径，始终用绑定的 `path_id`
 - Token：管理员生成 / 轮换 / 禁用，且支持**再次明文查看**  
   - 存 `token_hash`（查找校验）+ `token_enc`（AES-GCM 回显）
 - 禁用用户 → `401`
 
-## 6. 115 Cookie
+## 6. 网盘 Cookie
 
-体验对齐 `115 plus`，改为服务端代持。
+体验对齐常见网盘离线下载插件，改为服务端代持。
 
 ### 录入
 
@@ -118,8 +118,8 @@ Worker ──────Cookie + 115Browser UA──► 115.com 离线接口
 ### 存储与请求
 
 - Cookie 整包 AES-GCM 加密入 D1
-- 出站：`Cookie` + `User-Agent: Mozilla/5.0 115Browser/35.6.0.3`
-- 校验 / 取签：`GET https://115.com/?ct=offline&ac=space`（`state === true`）
+- 出站：`Cookie` + `User-Agent: 官方客户端 UA`
+- 校验 / 取签：`GET 网盘离线 space 接口`（`state === true`）
 
 ### 验证码
 
@@ -131,8 +131,8 @@ Worker ──────Cookie + 115Browser UA──► 115.com 离线接口
 
 1. 从 `UID` 解析数字 `uid`（`_` 前段）
 2. `ac=space` 取 `sign`
-3. 种子：Worker 内 bencode → SHA-1 → magnet（**不**向 115 上传 `.torrent`）
-4. `POST https://115.com/web/lixian/?ct=lixian&ac=add_task_url`（`url`/`uid`/`sign`/路径字段）
+3. 种子：Worker 内 bencode → SHA-1 → magnet（**不**向网盘 上传 `.torrent`）
+4. `POST 网盘离线 add_task_url 接口`（`url`/`uid`/`sign`/路径字段）
 
 | 调用方 | 路径 |
 |--------|------|
@@ -148,7 +148,7 @@ Worker ──────Cookie + 115Browser UA──► 115.com 离线接口
 admins          管理员（用户名、密码哈希、密码登录是否允许等）
 admin_passkeys  WebAuthn 凭证
 admin_sessions  本站会话
-settings        115 Cookie 密文、OIDC client 配置、功能开关等
+settings        网盘 Cookie 密文、OIDC client 配置、功能开关等
 api_users       name, path_id, enabled, token_hash, token_enc
 audit_logs      建议 v1：改 Cookie、建用户、转 Token、关键登录等
 ```
@@ -176,7 +176,7 @@ audit_logs      建议 v1：改 Cookie、建用户、转 Token、关键登录等
 
 1. Setup / 登录 / 登出（按开关显示密码、Passkey、OIDC）
 2. 安全设置：改密、注册/删除 Passkey、配置/绑定 OIDC、开关密码登录
-3. 115 Cookie：粘贴、扫码、校验、清除
+3. 网盘 Cookie：粘贴、扫码、校验、清除
 4. API 用户：创建、`path_id`、启停、生成/轮换/禁用 Token、明文展示
 5. 提交：链接或种子（管理员可覆盖路径）
 6. 任务：列表、配额、重试、删除、清空
@@ -188,15 +188,15 @@ audit_logs      建议 v1：改 Cookie、建用户、转 Token、关键登录等
 
 **做法：** `wrangler.jsonc` 占位；真实配置进 gitignore 的 `wrangler.local.jsonc` / `.dev.vars`；说明一律 `offline.example.com` / `auth.example.com`。
 
-**Workers 部署顺序（摘要）：** 建 D1 → 配 Secrets → 部署并绑域名 → 打开站点完成 Setup（用户名密码）→ 配 115 Cookie →（可选）Passkey / OIDC → 建 API 用户。
+**Workers 部署顺序（摘要）：** 建 D1 → 配 Secrets → 部署并绑域名 → 打开站点完成 Setup（用户名密码）→ 配 网盘 Cookie →（可选）Passkey / OIDC → 建 API 用户。
 
 ## 12. 安全要点
 
-- 115 Cookie、可回显 Token 静态加密
+- 网盘 Cookie、可回显 Token 静态加密
 - 生产仅 HTTPS；管理员写操作防 CSRF
 - 关闭密码前校验仍有其它登录方式
-- `/api/v1` 可写共享 115 账号，Token 按密码级保管
-- 不自动化破解 115 验证码
+- `/api/v1` 可写共享 网盘账号，Token 按密码级保管
+- 不自动化破解网盘验证码
 
 ## 13. 验收标准
 

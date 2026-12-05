@@ -18,15 +18,35 @@ type Page =
   | "help";
 
 const NAV: { id: Page; label: string }[] = [
-  { id: "security", label: "安全" },
-  { id: "cookies", label: "Cookie" },
-  { id: "users", label: "API 用户" },
   { id: "submit", label: "提交" },
+  { id: "security", label: "设置" },
+  { id: "cookies", label: "Cookie" },
+  { id: "users", label: "用户" },
   { id: "tasks", label: "任务" },
   { id: "help", label: "帮助" },
 ];
 
 type CookieNavStatus = "ok" | "bad" | "unknown";
+
+function LogoutIcon() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+      <polyline points="16 17 21 12 16 7" />
+      <line x1="21" y1="12" x2="9" y2="12" />
+    </svg>
+  );
+}
 
 export default function App() {
   const [system, setSystem] = useState<SystemState | null>(null);
@@ -46,8 +66,16 @@ export default function App() {
     try {
       await api("/admin/api/cookies/verify", { method: "POST" });
       setCookieNav("ok");
-    } catch {
-      setCookieNav("bad");
+    } catch (e) {
+      if (e instanceof HttpError) {
+        const code = e.body.error;
+        if (code === "cookie_not_configured" || code === "cookie_invalid") {
+          setCookieNav("bad");
+          return;
+        }
+      }
+      // Network / CSRF / other: keep neutral instead of false red.
+      setCookieNav("unknown");
     }
   }, []);
 
@@ -79,7 +107,6 @@ export default function App() {
       const state = await refreshState();
       if (state.state === "ACTIVE") {
         const ok = await probeSession();
-        // Cookie validity is checked once per page load/refresh when authed.
         if (ok) {
           await checkCookieValidity();
         } else {
@@ -96,7 +123,6 @@ export default function App() {
     }
   }, [checkCookieValidity, probeSession, refreshState]);
 
-  // Run boot once on mount → every browser refresh re-checks Cookie status.
   useEffect(() => {
     void boot();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -160,11 +186,22 @@ export default function App() {
 
   return (
     <div className="layout">
-      <header>
-        <h1>offlineweb 管理</h1>
-        <p className="muted">本站管理员 session · credentials: include</p>
+      <header className="topbar">
+        <div className="topbar-text">
+          <h1>offlineweb 管理</h1>
+          <p className="muted topbar-sub">管理员 session</p>
+        </div>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="登出"
+          title="登出"
+          onClick={() => void logout()}
+        >
+          <LogoutIcon />
+        </button>
       </header>
-      <nav className="nav">
+      <nav className="nav" aria-label="主导航">
         {NAV.map((item) => {
           const classes = [
             page === item.id ? "active" : "",
@@ -184,9 +221,6 @@ export default function App() {
             </button>
           );
         })}
-        <button type="button" className="secondary" onClick={() => void logout()}>
-          登出
-        </button>
       </nav>
       {page === "security" ? (
         <Security state={system} onStateChange={() => void refreshState()} />

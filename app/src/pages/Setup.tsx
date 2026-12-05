@@ -41,7 +41,7 @@ export default function Setup({ onDone }: Props) {
           />
         </label>
         <label>
-          密码（至少 8 位）
+          密码（≥8 位，须含大小写、数字、特殊字符）
           <input
             type="password"
             value={password}

@@ -171,7 +171,7 @@ export default function TasksPage() {
     <div className="stack">
       <section className="panel">
         <h2>离线任务</h2>
-        <div className="row" style={{ justifyContent: "space-between" }}>
+        <div className="toolbar">
           <div className="status-tabs" role="tablist" aria-label="状态过滤">
             {STATUS_TABS.map((tab) => (
               <button
@@ -191,7 +191,7 @@ export default function TasksPage() {
               </button>
             ))}
           </div>
-          <div className="row">
+          <div className="toolbar-actions">
             <button
               type="button"
               disabled={busy}

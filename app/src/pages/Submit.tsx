@@ -30,6 +30,25 @@ export default function SubmitPage() {
       .catch(() => setUsers([]));
   }, []);
 
+  async function pasteFromClipboard() {
+    setError("");
+    setMsg("");
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) {
+        setError("剪贴板为空");
+        return;
+      }
+      setUrlText((prev) => {
+        const cur = prev.trimEnd();
+        return cur ? `${cur}\n${text}` : text;
+      });
+      setMsg("已从剪贴板粘贴");
+    } catch {
+      setError("无法读取剪贴板，请长按文本框手动粘贴");
+    }
+  }
+
   async function submitUrl(e?: FormEvent) {
     e?.preventDefault();
     const urls = urlText
@@ -94,7 +113,14 @@ export default function SubmitPage() {
   return (
     <div className="stack">
       <section className="panel submit-panel">
-        <h2>提交</h2>
+        <button
+          type="button"
+          className="paste-heading"
+          disabled={busy}
+          onClick={() => void pasteFromClipboard()}
+        >
+          粘贴
+        </button>
         <form
           className="stack"
           onSubmit={(e) => {
@@ -112,6 +138,7 @@ export default function SubmitPage() {
           <div className="path-select-row">
             <span className="path-select-label">下载路径</span>
             <select
+              className="path-select"
               value={pathId}
               onChange={(e) => setPathId(e.target.value)}
               aria-label="下载路径"

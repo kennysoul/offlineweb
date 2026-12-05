@@ -3,8 +3,10 @@ import type { Env } from "../env";
 import {
   decryptAesGcm,
   encryptAesGcm,
+  hashPassword,
   sha256Hex,
 } from "../lib/crypto";
+import { validatePassword } from "../lib/password";
 import {
   requireAdmin,
   type AdminVariables,
@@ -16,6 +18,8 @@ type UserRow = {
   path_id: string;
   path_alias: string;
   enabled: number;
+  web_login_enabled: number | null;
+  password_hash: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -27,10 +31,17 @@ function toPublic(row: UserRow) {
     path_id: row.path_id,
     path_alias: row.path_alias ?? "",
     enabled: row.enabled === 1,
+    web_login_enabled: (row.web_login_enabled ?? 0) === 1,
+    has_password: Boolean(row.password_hash),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
 }
+
+const USER_SELECT =
+  `SELECT id, name, path_id, path_alias, enabled, web_login_enabled,
+          password_hash, created_at, updated_at
+   FROM api_users`;
 
 function generateToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
@@ -42,18 +53,34 @@ function generateToken(): string {
 const adminUsers = new Hono<{ Bindings: Env; Variables: AdminVariables }>();
 
 adminUsers.post("/admin/api/users", requireAdmin, async (c) => {
-  let body: { name?: string; path_id?: string; path_alias?: string };
+  let body: {
+    name?: string;
+    path_id?: string;
+    path_alias?: string;
+    password?: string;
+    web_login_enabled?: boolean;
+  };
   try {
     body = await c.req.json();
   } catch {
     return c.json({ error: "invalid_json" }, 400);
   }
   const name = body.name?.trim() ?? "";
-  // Empty path_id = omit wp_path_id on submit → 115 official default「云下载」.
   const pathId = body.path_id?.trim() ?? "";
   const pathAlias = body.path_alias?.trim() ?? "";
+  const password = body.password ?? "";
+  const webLogin = body.web_login_enabled === true;
   if (!name) {
     return c.json({ error: "name_required" }, 400);
+  }
+  if (webLogin && !password) {
+    return c.json({ error: "password_required_for_web_login" }, 400);
+  }
+  if (password) {
+    const strength = validatePassword(password);
+    if (!strength.ok) {
+      return c.json({ error: strength.error }, 400);
+    }
   }
 
   const id = crypto.randomUUID();
@@ -62,27 +89,45 @@ adminUsers.post("/admin/api/users", requireAdmin, async (c) => {
   const tokenHash = await sha256Hex(token);
   const tokenEnc = await encryptAesGcm(c.env.TOKEN_ENC_KEY, token);
 
+  let passwordHash: string | null = null;
+  let passwordSalt: string | null = null;
+  if (password) {
+    const hashed = await hashPassword(password);
+    passwordHash = hashed.hashB64;
+    passwordSalt = hashed.saltB64;
+  }
+
   await c.env.DB.prepare(
-    `INSERT INTO api_users (id, name, path_id, path_alias, enabled, token_hash, token_enc, created_at, updated_at)
-     VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?7)`
+    `INSERT INTO api_users (
+       id, name, path_id, path_alias, enabled,
+       token_hash, token_enc, password_hash, password_salt,
+       web_login_enabled, created_at, updated_at
+     ) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?10)`
   )
-    .bind(id, name, pathId, pathAlias, tokenHash, tokenEnc, now)
+    .bind(
+      id,
+      name,
+      pathId,
+      pathAlias,
+      tokenHash,
+      tokenEnc,
+      passwordHash,
+      passwordSalt,
+      webLogin ? 1 : 0,
+      now
+    )
     .run();
 
-  const row = await c.env.DB.prepare(
-    `SELECT id, name, path_id, path_alias, enabled, created_at, updated_at FROM api_users WHERE id = ?1`
-  )
+  const row = await c.env.DB.prepare(`${USER_SELECT} WHERE id = ?1`)
     .bind(id)
     .first<UserRow>();
   if (!row) return c.json({ error: "create_failed" }, 500);
-  // Plaintext token returned once at create (same as rotate); never in list.
   return c.json({ ...toPublic(row), token });
 });
 
 adminUsers.get("/admin/api/users", requireAdmin, async (c) => {
   const { results } = await c.env.DB.prepare(
-    `SELECT id, name, path_id, path_alias, enabled, created_at, updated_at
-     FROM api_users ORDER BY created_at ASC`
+    `${USER_SELECT} ORDER BY created_at ASC`
   ).all<UserRow>();
   return c.json({ users: (results ?? []).map(toPublic) });
 });
@@ -94,6 +139,7 @@ adminUsers.patch("/admin/api/users/:id", requireAdmin, async (c) => {
     path_id?: string;
     path_alias?: string;
     enabled?: boolean;
+    web_login_enabled?: boolean;
   };
   try {
     body = await c.req.json();
@@ -101,9 +147,7 @@ adminUsers.patch("/admin/api/users/:id", requireAdmin, async (c) => {
     return c.json({ error: "invalid_json" }, 400);
   }
 
-  const existing = await c.env.DB.prepare(
-    `SELECT id, name, path_id, path_alias, enabled, created_at, updated_at FROM api_users WHERE id = ?1`
-  )
+  const existing = await c.env.DB.prepare(`${USER_SELECT} WHERE id = ?1`)
     .bind(id)
     .first<UserRow>();
   if (!existing) return c.json({ error: "not_found" }, 404);
@@ -124,21 +168,32 @@ adminUsers.patch("/admin/api/users/:id", requireAdmin, async (c) => {
         ? 1
         : 0
       : existing.enabled;
+  const webLogin =
+    typeof body.web_login_enabled === "boolean"
+      ? body.web_login_enabled
+        ? 1
+        : 0
+      : (existing.web_login_enabled ?? 0);
 
   if (!name) {
     return c.json({ error: "name_required" }, 400);
   }
+  if (webLogin === 1 && !existing.password_hash && body.web_login_enabled === true) {
+    // Enabling web login without a password set yet — allow flag, UI should set password.
+    // Keep allowing; login route will reject until password exists.
+  }
 
   const now = Math.floor(Date.now() / 1000);
   await c.env.DB.prepare(
-    `UPDATE api_users SET name = ?1, path_id = ?2, path_alias = ?3, enabled = ?4, updated_at = ?5 WHERE id = ?6`
+    `UPDATE api_users
+     SET name = ?1, path_id = ?2, path_alias = ?3, enabled = ?4,
+         web_login_enabled = ?5, updated_at = ?6
+     WHERE id = ?7`
   )
-    .bind(name, pathId, pathAlias, enabled, now, id)
+    .bind(name, pathId, pathAlias, enabled, webLogin, now, id)
     .run();
 
-  const row = await c.env.DB.prepare(
-    `SELECT id, name, path_id, path_alias, enabled, created_at, updated_at FROM api_users WHERE id = ?1`
-  )
+  const row = await c.env.DB.prepare(`${USER_SELECT} WHERE id = ?1`)
     .bind(id)
     .first<UserRow>();
   if (!row) return c.json({ error: "not_found" }, 404);
@@ -197,6 +252,43 @@ adminUsers.get("/admin/api/users/:id/token", requireAdmin, async (c) => {
   } catch {
     return c.json({ error: "token_decrypt_failed" }, 500);
   }
+});
+
+adminUsers.post("/admin/api/users/:id/password", requireAdmin, async (c) => {
+  const id = c.req.param("id");
+  let body: { password?: string };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "invalid_json" }, 400);
+  }
+  const password = body.password ?? "";
+  if (!password) {
+    return c.json({ error: "password_required" }, 400);
+  }
+  const strength = validatePassword(password);
+  if (!strength.ok) {
+    return c.json({ error: strength.error }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    `SELECT id FROM api_users WHERE id = ?1`
+  )
+    .bind(id)
+    .first<{ id: string }>();
+  if (!existing) return c.json({ error: "not_found" }, 404);
+
+  const { hashB64, saltB64 } = await hashPassword(password);
+  const now = Math.floor(Date.now() / 1000);
+  await c.env.DB.prepare(
+    `UPDATE api_users
+     SET password_hash = ?1, password_salt = ?2, updated_at = ?3
+     WHERE id = ?4`
+  )
+    .bind(hashB64, saltB64, now, id)
+    .run();
+
+  return c.json({ ok: true });
 });
 
 export default adminUsers;

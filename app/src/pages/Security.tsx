@@ -15,6 +15,9 @@ type Props = {
 export default function Security({ state, onStateChange }: Props) {
   const [passkeys, setPasskeys] = useState<PasskeyRow[]>([]);
   const [pkName, setPkName] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [issuer, setIssuer] = useState("https://auth.example.com");
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
@@ -49,6 +52,31 @@ export default function Security({ state, onStateChange }: Props) {
       });
       setMsg(enabled ? "已启用密码登录" : "已关闭密码登录");
       onStateChange();
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changePassword(e: FormEvent) {
+    e.preventDefault();
+    if (newPassword !== confirmPassword) {
+      setError("两次输入的新密码不一致");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setMsg("");
+    try {
+      await api("/admin/api/security/password", {
+        method: "POST",
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setMsg("密码已更新");
     } catch (err) {
       setError(errMsg(err));
     } finally {
@@ -163,7 +191,45 @@ export default function Security({ state, onStateChange }: Props) {
             关闭
           </button>
         </div>
-        <p className="muted">改密接口尚未提供；请用 Passkey / OIDC 作为备用登录。</p>
+
+        <h3 className="section-subhead">修改密码</h3>
+        <form className="stack form-narrow" onSubmit={(e) => void changePassword(e)}>
+          <label>
+            当前密码
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              required
+            />
+          </label>
+          <label>
+            新密码（≥8 位，须含大小写、数字、特殊字符）
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              minLength={8}
+              required
+            />
+          </label>
+          <label>
+            确认新密码
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              minLength={8}
+              required
+            />
+          </label>
+          <button type="submit" disabled={busy}>
+            更新密码
+          </button>
+        </form>
       </section>
 
       <section className="panel">

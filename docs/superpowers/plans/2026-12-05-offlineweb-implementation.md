@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 在 Cloudflare Workers 上实现可公开部署的 115 离线下载服务：管理员（密码 / Passkey / 可选 pauth）管 Cookie 与 API 用户；普通用户仅用 Bearer Token 提交任务。
+**Goal:** 在 Cloudflare Workers 上实现可公开部署的 网盘离线下载服务：管理员（密码 / Passkey / 可选 pauth）管 Cookie 与 API 用户；普通用户仅用 Bearer Token 提交任务。
 
-**Architecture:** Hono Worker + D1；出站代持加密的 115 Cookie；`/api/v1` 只认 Token；管理端走本站 session。可选 Docker/Caddy 同构部署仅文档化。
+**Architecture:** Hono Worker + D1；出站代持加密的 网盘 Cookie；`/api/v1` 只认 Token；管理端走本站 session。可选 Docker/Caddy 同构部署仅文档化。
 
 **Tech Stack:** TypeScript、Hono、Cloudflare Workers、D1、Workers Secrets、Vitest（`@cloudflare/vitest-pool-workers`）、简易管理端（Vite + React 或同等轻量 SPA）、Web Crypto（PBKDF2 / AES-GCM / WebAuthn）
 
@@ -14,14 +14,14 @@
 
 - 提交内容禁止真实域名、邮箱、CF UUID、密钥、Cookie、Token；文档一律 `example.com` / `offline.example.com` / `auth.example.com`
 - `wrangler.jsonc` 仅占位；真实配置进 gitignore 的 `wrangler.local.jsonc` / `.dev.vars`
-- 115 UA 固定：`Mozilla/5.0 115Browser/35.6.0.3`
-- 种子只在 Worker 内转 magnet，不向 115 上传 `.torrent`
+- 出站 UA 伪装官方客户端
+- 种子只在 Worker 内转 magnet，不向网盘 上传 `.torrent`
 - API 用户无任何网页能力；路径强制 `wp_path_id=<api_users.path_id>`
 - 关闭密码登录前必须已有 Passkey 或已启用的 pauth 绑定
 
 ## Review Focus
 
-- Setup 未完成时访问 `/api/v1/tasks` → 仍应按无 Cookie/未就绪返回 `503`，不得绕过 Setup 写 115
+- Setup 未完成时访问 `/api/v1/tasks` → 仍应按无 Cookie/未就绪返回 `503`，不得绕过 Setup 写网盘
 - 密码登录已禁用时 `POST /admin/api/login/password` → `403`，登录页不展示密码表单
 - 仅剩密码时 `POST` 关闭密码登录 → `400`，开关保持启用
 - API 用户 Token 调用 `/admin/api/*` → `401`（无 session）
@@ -52,7 +52,7 @@ offlineweb/
 │   │   └── settings.ts            # settings 读写
 │   ├── services/
 │   │   ├── lixian.ts              # space / add_task / task_* 
-│   │   ├── qr-login.ts            # 115 扫码换 Cookie
+│   │   ├── qr-login.ts            # 网盘扫码换 Cookie
 │   │   └── pauth.ts               # 可选 OIDC 辅助
 │   ├── middleware/
 │   │   ├── admin-session.ts
@@ -223,7 +223,7 @@ git commit -m "feat: optional pauth OIDC admin login"
 
 ---
 
-### Task 6: 115 Cookie 解析、加密存储与 lixian 客户端
+### Task 6: 网盘 Cookie 解析、加密存储与 lixian 客户端
 
 **Files:**
 - Create: `src/lib/cookies-115.ts`, `src/services/lixian.ts`, `src/services/qr-login.ts`, `src/routes/admin-cookies.ts`
@@ -245,7 +245,7 @@ git commit -m "feat: optional pauth OIDC admin login"
 - [ ] **Step 5: Commit**
 
 ```bash
-git commit -m "feat: 115 cookie management and lixian client"
+git commit -m "feat: cookie management and offline download client"
 ```
 
 ---

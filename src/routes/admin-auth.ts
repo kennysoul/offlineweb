@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { setCookie, getCookie, deleteCookie } from "hono/cookie";
 import type { Env } from "../env";
 import { hashPassword, verifyPassword } from "../lib/crypto";
-import { validatePasswordLength } from "../lib/password";
+import { validatePassword } from "../lib/password";
 import { setSetting } from "../lib/settings";
 import {
   ADMIN_SESSION_COOKIE,
@@ -55,13 +55,7 @@ adminAuth.post("/admin/api/login/password", async (c) => {
     return c.json({ error: "username_and_password_required" }, 400);
   }
 
-  const lenCheck = validatePasswordLength(password);
-  if (!lenCheck.ok) {
-    // Still run a dummy verify path shape for wrong-length guesses.
-    await verifyAgainstTimingDummy(password);
-    return c.json({ error: "invalid_credentials" }, 401);
-  }
-
+  // Login does not re-check complexity so older hashes remain usable until reset.
   const admin = await c.env.DB.prepare(
     "SELECT id, password_hash, password_salt FROM admins WHERE username = ?1"
   )
@@ -132,6 +126,55 @@ adminAuth.post(
     return c.json({ ok: true, enabled: body.enabled });
   }
 );
+
+adminAuth.post("/admin/api/security/password", requireAdmin, async (c) => {
+  let body: { currentPassword?: string; newPassword?: string };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "invalid_json" }, 400);
+  }
+
+  const currentPassword = body.currentPassword ?? "";
+  const newPassword = body.newPassword ?? "";
+  if (!currentPassword || !newPassword) {
+    return c.json({ error: "current_and_new_password_required" }, 400);
+  }
+
+  const strength = validatePassword(newPassword);
+  if (!strength.ok) {
+    return c.json({ error: strength.error }, 400);
+  }
+
+  const adminId = c.get("adminId");
+  const admin = await c.env.DB.prepare(
+    "SELECT password_hash, password_salt FROM admins WHERE id = ?1"
+  )
+    .bind(adminId)
+    .first<{ password_hash: string; password_salt: string }>();
+  if (!admin) {
+    return c.json({ error: "not_found" }, 404);
+  }
+
+  const ok = await verifyPassword(
+    currentPassword,
+    admin.password_hash,
+    admin.password_salt
+  );
+  if (!ok) {
+    return c.json({ error: "current_password_incorrect" }, 401);
+  }
+
+  const { hashB64, saltB64 } = await hashPassword(newPassword);
+  const now = Math.floor(Date.now() / 1000);
+  await c.env.DB.prepare(
+    "UPDATE admins SET password_hash = ?1, password_salt = ?2, updated_at = ?3 WHERE id = ?4"
+  )
+    .bind(hashB64, saltB64, now, adminId)
+    .run();
+
+  return c.json({ ok: true });
+});
 
 adminAuth.put("/admin/api/security/oidc", requireAdmin, async (c) => {
   let body: {

@@ -55,6 +55,24 @@ export function errMsg(e: unknown): string {
     if (code === "cookie_not_configured") {
       return "尚未配置 115 Cookie，请先到 Cookie 页保存";
     }
+    if (code === "current_password_incorrect") {
+      return "当前密码不正确";
+    }
+    if (code === "password_too_short") {
+      return "密码至少 8 位";
+    }
+    if (code === "password_complexity") {
+      return "密码须同时包含大小写字母、数字和特殊字符";
+    }
+    if (code === "current_and_new_password_required") {
+      return "请填写当前密码和新密码";
+    }
+    if (code === "password_required_for_web_login") {
+      return "允许 Web 登录时必须设置密码";
+    }
+    if (code === "password_required") {
+      return "请填写密码";
+    }
     const verify =
       typeof e.body.verify_url === "string" && e.body.verify_url
         ? ` verify_url=${e.body.verify_url}`

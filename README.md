@@ -1,19 +1,19 @@
 # offlineweb
 
-基于 Cloudflare Workers + Hono 的 115 离线下载管理服务。
+基于 Cloudflare Workers + Hono 的网盘离线下载管理服务。
 
-提供轻量化的边缘计算架构，由服务端统一代持 115 凭证发起离线下载。普通用户或第三方自动化工具仅需持有专属 API Token，即可安全提交磁力链接或种子文件，由系统自动强制归档至各自独立的 115 目录中。
+提供轻量化的边缘计算架构，由服务端统一代持网盘凭证发起离线下载。普通用户或第三方自动化工具仅需持有专属 API Token，即可安全提交磁力链接或种子文件，由系统自动强制归档至各自独立的网盘目录中。
 
 ---
 
 ## 核心特性
 
 - **边缘无服务器架构**：基于 Cloudflare Workers 计算与 Cloudflare D1 关系型数据库，低延迟、免维护 VPS。
-- **高等级安全凭证代持**：115 账号 Cookie、API Token 及外部身份密钥全部采用 AES-GCM 算法在数据库中加密静态持久化，出站调用统一伪装官方客户端特征。
+- **高等级安全凭证代持**：网盘账号 Cookie、API Token 及外部身份密钥全部采用 AES-GCM 算法在数据库中加密静态持久化，出站调用统一伪装官方客户端特征。
 - **双层权限与目录隔离模型**：
-  - **管理端**：支持初始化向导、密码、Passkey（WebAuthn）与可选标准 OIDC 身份源。管理 115 Cookie 状态、系统安全策略、API 用户及目录绑定。
-  - **API 端**：普通用户或第三方工具（如 Tampermonkey 脚本、下载器自动化插件）仅通过 HTTP Bearer Token 提交任务，无管理界面权限，系统严格强制其任务写入预设的 115 目录（CID）。
-- **多登录方式**：支持生物识别 Passkey 免密登录；支持任意兼容 OpenID Connect Discovery 的 IdP（须在本站完成身份绑定）；Setup 密码最短 8 位；在配置好至少一种备用登录方式后，支持彻底停用密码登录。生产环境建议在 Cloudflare 侧为登录相关路径配置 Rate Limiting（本应用未内置防爆破限流）。
+  - **管理端**：支持初始化向导、密码、Passkey（WebAuthn）与可选标准 OIDC 身份源。管理网盘 Cookie 状态、系统安全策略、API 用户及目录绑定。
+  - **API 端**：普通用户或第三方工具（如 Tampermonkey 脚本、下载器自动化插件）仅通过 HTTP Bearer Token 提交任务，无管理界面权限，系统严格强制其任务写入预设的网盘目录（`path_id` / CID）。
+- **多登录方式**：支持生物识别 Passkey 免密登录；支持任意兼容 OpenID Connect Discovery 的 IdP（须在本站完成身份绑定）；Setup / 改密要求 ≥8 位且含大小写、数字、特殊字符；可用 Wrangler 脚本重置管理员密码；在配置好至少一种备用登录方式后，支持彻底停用密码登录。生产环境建议在 Cloudflare 侧为登录相关路径配置 Rate Limiting（本应用未内置防爆破限流）。
 - **公开仓库零泄露**：预置配置文件仅包含占位域名（`offline.example.com` / `auth.example.com`）与零 UUID，所有敏感配置与密钥均通过本地环境变量文件或 Workers Secrets 注入。
 
 ---
@@ -30,7 +30,7 @@ offlineweb/
 │   ├── lib/                  # 加密、密码哈希、会话管理、种子解析等工具库
 │   ├── middleware/           # 管理员 Session 校验与 API Bearer Token 鉴权中间件
 │   ├── routes/               # 系统状态、Setup、鉴权、Cookie、用户及任务 API
-│   └── services/             # 115 开放接口封装与二维码扫码状态机
+│   └── services/             # 网盘离线下载接口封装与二维码扫码状态机
 ├── migrations/               # D1 数据库 SQL 迁移文件
 ├── docs/                     # 架构设计与反向代理示例配置
 ├── tests/                    # Vitest 自动化单元与集成测试套件
@@ -70,7 +70,7 @@ ORIGIN=https://offline.example.com
 
 ### 3. 执行测试
 
-运行全量测试套件（含模拟 D1 数据库与 115 API 接口测试）：
+运行全量测试套件（含模拟 D1 数据库与网盘离线下载接口测试）：
 
 ```bash
 npm test
@@ -167,26 +167,37 @@ npx wrangler deploy --config wrangler.local.jsonc
 部署完成后，在浏览器访问你的域名：`https://offline.example.com`。
 
 1. **初始状态检测**：初次部署数据库为空，系统状态处于 `NEEDS_SETUP`，访问页面会自动进入 `/setup` 引导流程。
-2. **创建管理员账号**：输入初始管理员用户名与安全密码。系统使用强单向哈希（PBKDF2-SHA256 加盐）保存密码。
+2. **创建管理员账号**：输入初始管理员用户名与安全密码（≥8 位，须同时包含大小写字母、数字与特殊字符）。系统使用强单向哈希（PBKDF2-SHA256 加盐）保存密码。
 3. **完成初始化**：创建成功后，系统状态转换为 `ACTIVE`，随后自动跳转至登录页。
+
+### 用 Wrangler 重置管理员密码
+
+忘记密码或无法登录时，可在本机用 D1 远程重置（需已配置 `wrangler.local.jsonc` 与 Cloudflare 登录）：
+
+```bash
+npm run reset-admin-password -- --password 'Your-NewPass1!'
+# 可选：--username admin  --config wrangler.local.jsonc  --local（本地 D1）
+```
+
+脚本会写入新的密码哈希，并清除该管理员现有会话。
 
 ---
 
-## 115 账号凭证配置
+## 网盘账号凭证配置
 
-登录管理员后台后，前往 **「115 凭证管理」** 页面：
+登录管理员后台后，前往 **「Cookie」** 页面：
 
 - **方式一：手动录入 Cookie**  
-  在文本框中粘贴已登录 115 网页版的有效 Cookie（包含 `UID`、`CID`、`SEID` 等关键字段），点击「保存凭证」。
+  在文本框中粘贴已登录网盘网页版的有效 Cookie（包含 `UID`、`CID`、`SEID` 等关键字段），点击「保存」。
 - **方式二：客户端扫码登录**  
-  点击「获取登录二维码」，使用手机端 115 App 扫描屏幕上的二维码并确认授权。Worker 会自动轮询并安全捕获 Cookie。
-- **凭证存储与安全**：保存的 Cookie 均经由 `TOKEN_ENC_KEY` AES-GCM 加密后存入 D1，页面仅显示脱敏状态与可用性检测结果，绝不明文展示原始 Cookie。后台支持随时重新校验或一键删除。
+  点击「扫码」，使用手机端网盘 App 扫描屏幕上的二维码并确认授权。Worker 会自动轮询并安全捕获 Cookie。
+- **凭证存储与安全**：保存的 Cookie 均经由 `TOKEN_ENC_KEY` AES-GCM 加密后存入 D1，后台支持随时重新校验或一键删除。
 
 ---
 
 ## 管理员多认证体系与安全加固（可选）
 
-在管理端后台的 **「安全设置」** 页面中，可进一步提升管理入口的安全级别：
+在管理端后台的 **「设置」** 页面中，可进一步提升管理入口的安全级别：
 
 ### 1. 配置 Passkey（WebAuthn）
 
@@ -198,7 +209,7 @@ npx wrangler deploy --config wrangler.local.jsonc
 
 offlineweb 支持任意兼容 [OpenID Connect Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html) 的 IdP（保存 Issuer 时会拉取 `/.well-known/openid-configuration` 解析授权/换票端点）：
 
-- 在安全设置中填写：
+- 在设置中填写：
   - **Issuer**：例如 `https://auth.example.com`（须提供标准 Discovery 文档）
   - **Client ID** / **Client Secret**：在 IdP 处申请（Secret 静态加密存储）
   - **Redirect URI**：固定填写为 `https://offline.example.com/auth/callback`
@@ -210,7 +221,7 @@ offlineweb 支持任意兼容 [OpenID Connect Discovery](https://openid.net/spec
 - 当系统已绑定 **至少一种** 非密码登录方式（Passkey 或 OIDC）时，管理员可以在设置中将「密码登录」开关切换为关闭状态。
 - 关闭后，登录界面将隐藏密码输入框并拒绝一切密码登录请求。
 - **防锁死保护**：若未绑定任何 Passkey 或 OIDC，系统强制禁止关闭密码登录。
-- Setup 要求密码至少 8 位。应用本身不做登录防爆破限流；若公网暴露，请在 Cloudflare 为 `/admin/api/login/*` 等路径配置 Rate Limiting。
+- Setup / 改密要求密码 ≥8 位，且须含大小写字母、数字与特殊字符。也可用 `npm run reset-admin-password` 经 Wrangler 重置。应用本身不做登录防爆破限流；若公网暴露，请在 Cloudflare 为 `/admin/api/login/*` 等路径配置 Rate Limiting。
 
 ---
 
@@ -218,9 +229,9 @@ offlineweb 支持任意兼容 [OpenID Connect Discovery](https://openid.net/spec
 
 ### 管理端创建 API 用户
 
-1. 进入管理端后台的 **「API 用户」** 页面。
-2. 点击「创建新用户」，输入用户名称，并填入该用户专属的 115 目录 ID（`path_id`，即 115 对应文件夹的 `cid`）。
-3. 生成 API Token：系统将为该用户生成专属 Bearer Token（支持随时在后台复制明文回显、重新轮换或临时禁用该用户）。
+1. 进入管理端后台的 **「用户」** 页面。
+2. 点击「+」添加用户，输入用户名称，并可填入该用户专属的网盘目录 ID（`path_id`，即对应文件夹的 CID）；留空则使用网盘官方默认「云下载」目录。
+3. 创建时会自动生成 API Token（可在编辑页查看、复制或重新生成；亦可设置初始密码与是否允许 Web 登录）。
 
 ### `/api/v1` 接口调用示例
 
@@ -281,10 +292,10 @@ curl -X POST "https://offline.example.com/api/v1/tasks/torrent" \
 
 | HTTP 状态码 | 错误码 / 说明 | 应对方式 |
 | :--- | :--- | :--- |
-| `200 OK` | `{"ok": true}` | 任务已成功提交至 115 云端下载队列 |
+| `200 OK` | `{"ok": true}` | 任务已成功提交至网盘离线下载队列 |
 | `401 Unauthorized` | `{"error": "unauthorized"}` | Token 错误、缺失，或该 API 用户在后台已被禁用 |
-| `422 Unprocessable Entity` | `{"error": "captcha_required", "verify_url": "..."}` | 触发了 115 账号安全验证码，可访问 `verify_url` 在浏览器完成人机验证 |
-| `503 Service Unavailable` | `{"error": "cookie_not_configured"}` 或 `{"error": "cookie_invalid"}` | 115 凭证未配置或已过期失效，需通知管理员在后台更新 Cookie |
+| `422 Unprocessable Entity` | `{"error": "captcha_required", "verify_url": "..."}` | 触发了网盘账号安全验证码，可访问 `verify_url` 在浏览器完成人机验证 |
+| `503 Service Unavailable` | `{"error": "cookie_not_configured"}` 或 `{"error": "cookie_invalid"}` | 网盘凭证未配置或已过期失效，需通知管理员在后台更新 Cookie |
 
 ---
 
@@ -302,6 +313,6 @@ curl -X POST "https://offline.example.com/api/v1/tasks/torrent" \
 ## 安全与隐私声明
 
 为了保护个人数据与凭据安全，本仓库严格遵循公开开源安全规范：
-- 代码库及示例配置中绝不包含任何真实个人域名、邮箱、Cloudflare 资源 UUID、115 真实账号 Cookie 或生产 Token。
+- 代码库及示例配置中绝不包含任何真实个人域名、邮箱、Cloudflare 资源 UUID、网盘真实账号 Cookie 或生产 Token。
 - 所有示例统一使用 RFC 2606 保留域名（`example.com`、`offline.example.com`、`auth.example.com`）。
 - 部署时所有私有配置与密钥请务必妥善保存在 `.dev.vars`、`wrangler.local.jsonc` 或 Cloudflare Secrets 中，切勿提交至公开代码托管平台。

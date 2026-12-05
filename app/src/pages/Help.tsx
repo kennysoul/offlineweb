@@ -8,7 +8,7 @@ export default function HelpPage() {
         <h2>API 说明</h2>
         <p className="muted">
           对外接口前缀 <code>/api/v1</code>，使用 Bearer Token。若用户绑定了{" "}
-          <code>path_id</code> 则强制写入该 CID；留空则不传路径，由 115
+          <code>path_id</code> 则强制写入该 CID；留空则不传路径，由网盘离线下载
           落到官方默认「云下载」。客户端不可覆盖路径。示例主机一律{" "}
           <code>offline.example.com</code>。
         </p>
@@ -38,7 +38,7 @@ curl -sS ${origin}/api/v1/tasks \\
   -H "Content-Type: application/json" \\
   -d '{"url":"magnet:?xt=urn:btih:EXAMPLEHASH"}'
 
-# 提交种子（服务端转 magnet，不上传 .torrent 到 115）
+# 提交种子（服务端转 magnet，不上传 .torrent 到网盘）
 curl -sS ${origin}/api/v1/tasks/torrent \\
   -H "Authorization: Bearer ${token}" \\
   -F "file=@/path/to/example.torrent"`}</pre>
