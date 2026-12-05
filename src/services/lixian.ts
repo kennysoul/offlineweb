@@ -41,6 +41,12 @@ function headers(cookieHeader: string): HeadersInit {
   };
 }
 
+function coerceSign(sign: unknown): string | undefined {
+  if (typeof sign === "string" && sign.length > 0) return sign;
+  if (typeof sign === "number" && Number.isFinite(sign)) return String(sign);
+  return undefined;
+}
+
 async function fetchSpace(
   cookieHeader: string
 ): Promise<{ state: boolean; sign?: string } | null> {
@@ -51,25 +57,37 @@ async function fetchSpace(
   });
   if (!res.ok) return null;
   try {
-    const data = (await res.json()) as { state?: boolean; sign?: string };
+    const data = (await res.json()) as { state?: boolean; sign?: unknown };
     return {
       state: data.state === true,
-      sign: typeof data.sign === "string" ? data.sign : undefined,
+      sign: coerceSign(data.sign),
     };
   } catch {
     return null;
   }
 }
 
-export async function get115Auth(env: Env): Promise<Auth115 | null> {
+export type AuthResolve =
+  | { ok: true; auth: Auth115 }
+  | { ok: false; message: "cookie_not_configured" | "cookie_invalid" };
+
+/** Distinguish missing cookie blob vs stored-but-unusable auth. */
+export async function resolve115Auth(env: Env): Promise<AuthResolve> {
   const cookies = await load115Cookies(env);
-  if (!cookies) return null;
+  if (!cookies) return { ok: false, message: "cookie_not_configured" };
   const uid = uidFromCookies(cookies);
-  if (!uid) return null;
+  if (!uid) return { ok: false, message: "cookie_invalid" };
   const cookieHeader = cookieHeaderFromMap(cookies);
   const space = await fetchSpace(cookieHeader);
-  if (!space || !space.state || !space.sign) return null;
-  return { cookieHeader, uid, sign: space.sign };
+  if (!space || !space.state || !space.sign) {
+    return { ok: false, message: "cookie_invalid" };
+  }
+  return { ok: true, auth: { cookieHeader, uid, sign: space.sign } };
+}
+
+export async function get115Auth(env: Env): Promise<Auth115 | null> {
+  const resolved = await resolve115Auth(env);
+  return resolved.ok ? resolved.auth : null;
 }
 
 function isCaptchaErrno(errno: unknown): boolean {
@@ -113,10 +131,11 @@ export async function addTaskUrl(
   env: Env,
   opts: { url: string; wp_path_id?: string; savepath?: string }
 ): Promise<AddResult> {
-  const auth = await get115Auth(env);
-  if (!auth) {
-    return { ok: false, message: "cookie_not_configured" };
+  const resolved = await resolve115Auth(env);
+  if (!resolved.ok) {
+    return { ok: false, message: resolved.message };
   }
+  const { auth } = resolved;
 
   const params: Record<string, string> = {
     url: opts.url,
@@ -191,8 +210,9 @@ export async function listTasks(
   env: Env,
   opts: { page?: number; limit?: number; status?: number } = {}
 ): Promise<TaskListResult> {
-  const auth = await get115Auth(env);
-  if (!auth) return { ok: false, message: "cookie_not_configured" };
+  const resolved = await resolve115Auth(env);
+  if (!resolved.ok) return { ok: false, message: resolved.message };
+  const { auth } = resolved;
 
   const page = opts.page ?? 1;
   const limit = opts.limit ?? 50;
@@ -258,9 +278,10 @@ async function hashAction(
   ac: "task_del" | "task_retry",
   hash: string
 ): Promise<SimpleResult> {
-  const auth = await get115Auth(env);
-  if (!auth) return { ok: false, message: "cookie_not_configured" };
+  const resolved = await resolve115Auth(env);
+  if (!resolved.ok) return { ok: false, message: resolved.message };
   if (!hash) return { ok: false, message: "hash_required" };
+  const { auth } = resolved;
 
   const res = await fetch(`${LIXIAN_BASE}${ac}`, {
     method: "POST",
@@ -310,8 +331,9 @@ export async function clearTasks(
   env: Env,
   flag = 0
 ): Promise<SimpleResult> {
-  const auth = await get115Auth(env);
-  if (!auth) return { ok: false, message: "cookie_not_configured" };
+  const resolved = await resolve115Auth(env);
+  if (!resolved.ok) return { ok: false, message: resolved.message };
+  const { auth } = resolved;
 
   const res = await fetch(`${LIXIAN_BASE}task_clear`, {
     method: "POST",

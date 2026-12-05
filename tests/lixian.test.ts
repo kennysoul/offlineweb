@@ -2,8 +2,19 @@ import { describe, it, expect, beforeAll, afterEach } from "vitest";
 import { env } from "cloudflare:test";
 import type { Env } from "../src/env";
 import app from "../src/index";
-import { save115Cookies } from "../src/lib/cookies-115";
-import { addTaskUrl, get115Auth } from "../src/services/lixian";
+import {
+  clear115Cookies,
+  load115Cookies,
+  save115Cookies,
+} from "../src/lib/cookies-115";
+import {
+  addTaskUrl,
+  clearTasks,
+  deleteTask,
+  get115Auth,
+  listTasks,
+} from "../src/services/lixian";
+import { pollAndMaybeSave } from "../src/services/qr-login";
 import { ensureSchema, testEnv, parseSetCookie } from "./helpers";
 
 declare module "cloudflare:test" {
@@ -138,8 +149,6 @@ describe("lixian client", () => {
 
   it("addTaskUrl without cookie maps to cookie_not_configured (503)", async () => {
     const e = testEnv();
-    // Ensure no leftover cookie from prior tests in shared D1
-    const { clear115Cookies } = await import("../src/lib/cookies-115");
     await clear115Cookies(e);
 
     const result = await addTaskUrl(e, { url: "magnet:?xt=urn:btih:bb" });
@@ -147,7 +156,7 @@ describe("lixian client", () => {
     expect(result.message).toBe("cookie_not_configured");
   });
 
-  it("get115Auth returns null when space state is not true", async () => {
+  it("addTaskUrl with stored but invalid cookies returns cookie_invalid", async () => {
     const e = testEnv();
     await save115Cookies(e, {
       UID: "2_D1_2",
@@ -168,6 +177,157 @@ describe("lixian client", () => {
 
     const auth = await get115Auth(e);
     expect(auth).toBeNull();
+
+    const result = await addTaskUrl(e, { url: "magnet:?xt=urn:btih:cc" });
+    expect(result.ok).toBe(false);
+    expect(result.message).toBe("cookie_invalid");
+  });
+
+  it("get115Auth coerces numeric sign to string", async () => {
+    const e = testEnv();
+    await save115Cookies(e, {
+      UID: "3_D1_3",
+      CID: "c",
+      SEID: "s",
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes("ac=space")) {
+        return new Response(JSON.stringify({ state: true, sign: 9876543210 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return originalFetch(input);
+    }) as typeof fetch;
+
+    const auth = await get115Auth(e);
+    expect(auth?.sign).toBe("9876543210");
+  });
+
+  it("listTasks succeeds with mocked task_lists", async () => {
+    const e = testEnv();
+    await save115Cookies(e, {
+      UID: "4_D1_4",
+      CID: "c",
+      SEID: "s",
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("ac=space")) {
+        return new Response(JSON.stringify({ state: true, sign: "ls" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("ac=task_lists")) {
+        expect(init?.method).toBe("POST");
+        const body = String(init?.body ?? "");
+        expect(body).toContain("uid=4");
+        expect(body).toContain("sign=ls");
+        return new Response(
+          JSON.stringify({
+            state: true,
+            tasks: [{ info_hash: "h1", name: "t1" }],
+            total: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+
+    const result = await listTasks(e);
+    expect(result.ok).toBe(true);
+    expect(result.total).toBe(1);
+    expect(result.tasks).toHaveLength(1);
+  });
+
+  it("deleteTask and clearTasks succeed with mocks", async () => {
+    const e = testEnv();
+    await save115Cookies(e, {
+      UID: "5_D1_5",
+      CID: "c",
+      SEID: "s",
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("ac=space")) {
+        return new Response(JSON.stringify({ state: true, sign: "op" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("ac=task_del")) {
+        const body = String(init?.body ?? "");
+        expect(body).toContain("hash=deadbeef");
+        return new Response(JSON.stringify({ state: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("ac=task_clear")) {
+        const body = String(init?.body ?? "");
+        expect(body).toContain("flag=0");
+        return new Response(JSON.stringify({ state: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+
+    expect((await deleteTask(e, "deadbeef")).ok).toBe(true);
+    expect((await clearTasks(e, 0)).ok).toBe(true);
+  });
+
+  it("QR poll status 2 exchanges and saves cookies", async () => {
+    const e = testEnv();
+    await clear115Cookies(e);
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("https://qrcodeapi.115.com/get/status/")) {
+        return new Response(JSON.stringify({ data: { status: 2 } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("passportapi.115.com") && url.includes("login/qrcode")) {
+        expect(init?.method).toBe("POST");
+        return new Response(
+          JSON.stringify({
+            state: true,
+            data: {
+              cookie: {
+                UID: "888_A1_1",
+                CID: "qr-cid",
+                SEID: "qr-seid",
+                KID: "qr-kid",
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+
+    const result = await pollAndMaybeSave(e, {
+      uid: "qr-uid-token",
+      time: 1000,
+      sign: "qr-sign",
+      appType: "alipaymini",
+    });
+    expect(result.done).toBe(true);
+    expect(result.status).toBe(2);
+
+    const stored = await load115Cookies(e);
+    expect(stored?.UID).toBe("888_A1_1");
+    expect(stored?.CID).toBe("qr-cid");
+    expect(stored?.SEID).toBe("qr-seid");
   });
 });
 
