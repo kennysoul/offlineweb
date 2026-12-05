@@ -229,9 +229,9 @@ describe("auth rules: setup, password login, session", () => {
 });
 
 /**
- * Passkey guard tests use DB fixtures (no real authenticator / WebAuthn crypto).
- * Full register/verify crypto is covered by @simplewebauthn/server; we lock
- * the password-disable and last-alternate-login rules here.
+ * Passkey guard tests use DB fixtures (no live authenticator).
+ * Crypto accept/reject for verifyAuthentication lives in tests/webauthn.test.ts;
+ * these cases lock password-disable and last-alternate-login rules.
  */
 async function insertPasskeyFixture(
   e: Env,

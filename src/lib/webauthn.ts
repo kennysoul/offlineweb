@@ -223,8 +223,16 @@ export async function verifyRegistration(opts: {
   // Ensure we can import (rejects non-ES256 early)
   await importCoseEs256PublicKey(authData.credentialPublicKey);
 
+  const credentialId = b64urlEncode(authData.credentialId);
+  if (
+    credentialId !== opts.response.id &&
+    credentialId !== opts.response.rawId
+  ) {
+    throw new Error("credential_id_mismatch");
+  }
+
   return {
-    credentialId: opts.response.id,
+    credentialId,
     publicKey: b64urlEncode(authData.credentialPublicKey),
     counter: authData.signCount,
     transports: opts.response.response.transports,
@@ -300,10 +308,7 @@ export function registrationOptionsJSON(opts: {
       name: opts.userName,
       displayName: opts.userName,
     },
-    pubKeyCredParams: [
-      { type: "public-key" as const, alg: -7 },
-      { type: "public-key" as const, alg: -257 },
-    ],
+    pubKeyCredParams: [{ type: "public-key" as const, alg: -7 }],
     timeout: 60000,
     attestation: "none" as const,
     excludeCredentials: opts.excludeCredentialIds.map((id) => ({
