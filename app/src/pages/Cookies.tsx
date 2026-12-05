@@ -71,6 +71,13 @@ export default function CookiesPage() {
     }
   }
 
+  function stopQrPoll() {
+    if (pollRef.current) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }
+
   async function startQr() {
     setBusy(true);
     setError("");
@@ -82,7 +89,7 @@ export default function CookiesPage() {
         { method: "POST", body: "{}" }
       );
       setQr(data);
-      if (pollRef.current) window.clearInterval(pollRef.current);
+      stopQrPoll();
       pollRef.current = window.setInterval(() => {
         void pollQr(data);
       }, 2000);
@@ -96,7 +103,7 @@ export default function CookiesPage() {
   async function pollQr(token: QrToken) {
     try {
       const data = await api<{
-        status: string;
+        status: number;
         done: boolean;
         message?: string;
       }>("/admin/api/cookies/qr/poll", {
@@ -108,15 +115,28 @@ export default function CookiesPage() {
           appType: token.appType,
         }),
       });
-      setQrStatus(data.message || data.status);
+      const label = data.message || String(data.status);
+      setQrStatus(label);
       if (data.done) {
-        if (pollRef.current) window.clearInterval(pollRef.current);
-        pollRef.current = null;
+        stopQrPoll();
         setMsg("扫码登录成功，Cookie 已保存");
+        setQr(null);
+        return;
+      }
+      const failed =
+        data.status < 0 ||
+        data.message === "qr_expired" ||
+        data.message === "qr_canceled";
+      if (failed) {
+        stopQrPoll();
+        setError(label);
         setQr(null);
       }
     } catch (err) {
+      stopQrPoll();
       setQrStatus(errMsg(err));
+      setError(errMsg(err));
+      setQr(null);
     }
   }
 
