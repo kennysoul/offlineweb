@@ -6,6 +6,7 @@ import adminAuth from "./routes/admin-auth";
 import adminPasskey from "./routes/admin-passkey";
 import adminCookies from "./routes/admin-cookies";
 import adminUsers from "./routes/admin-users";
+import adminTasks from "./routes/admin-tasks";
 import apiV1 from "./routes/api-v1";
 import type { AdminVariables } from "./middleware/admin-session";
 import type { ApiVariables } from "./middleware/api-token";
@@ -24,6 +25,7 @@ app.route("/", adminAuth);
 app.route("/", adminPasskey);
 app.route("/", adminCookies);
 app.route("/", adminUsers);
+app.route("/", adminTasks);
 app.route("/", apiV1);
 
 export default app;
