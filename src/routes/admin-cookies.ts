@@ -2,7 +2,9 @@ import { Hono } from "hono";
 import type { Env } from "../env";
 import {
   clear115Cookies,
+  cookieHeaderFromMap,
   hasRequired115Cookies,
+  load115Cookies,
   parseCookieText,
   save115Cookies,
 } from "../lib/cookies-115";
@@ -18,6 +20,18 @@ import {
 } from "../services/qr-login";
 
 const adminCookies = new Hono<{ Bindings: Env; Variables: AdminVariables }>();
+
+/** Full cookie text for admin UI (session required). */
+adminCookies.get("/admin/api/cookies", requireAdmin, async (c) => {
+  const cookies = await load115Cookies(c.env);
+  if (!cookies) {
+    return c.json({ configured: false, text: "" });
+  }
+  return c.json({
+    configured: true,
+    text: cookieHeaderFromMap(cookies),
+  });
+});
 
 adminCookies.put("/admin/api/cookies", requireAdmin, async (c) => {
   let body: { text?: string };

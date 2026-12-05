@@ -9,8 +9,13 @@ type QrToken = {
   qrcodeUrl: string;
 };
 
-export default function CookiesPage() {
+type Props = {
+  onValidityChange?: (status: "ok" | "bad" | "unknown") => void;
+};
+
+export default function CookiesPage({ onValidityChange }: Props) {
   const [text, setText] = useState("");
+  const [quickText, setQuickText] = useState("");
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -19,13 +24,23 @@ export default function CookiesPage() {
   const pollRef = useRef<number | null>(null);
 
   useEffect(() => {
+    void (async () => {
+      try {
+        const data = await api<{ configured: boolean; text: string }>(
+          "/admin/api/cookies"
+        );
+        setText(data.text || "");
+      } catch {
+        // leave empty
+      }
+    })();
     return () => {
       if (pollRef.current) window.clearInterval(pollRef.current);
     };
   }, []);
 
-  async function saveCookies(e: FormEvent) {
-    e.preventDefault();
+  async function saveCookies(e?: FormEvent) {
+    e?.preventDefault();
     setBusy(true);
     setError("");
     setMsg("");
@@ -35,9 +50,15 @@ export default function CookiesPage() {
         body: JSON.stringify({ text }),
       });
       setMsg("Cookie 已保存");
-      setText("");
+      try {
+        await api("/admin/api/cookies/verify", { method: "POST" });
+        onValidityChange?.("ok");
+      } catch {
+        onValidityChange?.("bad");
+      }
     } catch (err) {
       setError(errMsg(err));
+      onValidityChange?.("bad");
     } finally {
       setBusy(false);
     }
@@ -50,8 +71,10 @@ export default function CookiesPage() {
     try {
       await api("/admin/api/cookies/verify", { method: "POST" });
       setMsg("Cookie 校验通过");
+      onValidityChange?.("ok");
     } catch (err) {
       setError(errMsg(err));
+      onValidityChange?.("bad");
     } finally {
       setBusy(false);
     }
@@ -64,11 +87,26 @@ export default function CookiesPage() {
     try {
       await api("/admin/api/cookies", { method: "DELETE" });
       setMsg("Cookie 已清除");
+      setText("");
+      onValidityChange?.("bad");
     } catch (err) {
       setError(errMsg(err));
     } finally {
       setBusy(false);
     }
+  }
+
+  function applyQuickUpdate() {
+    const raw = quickText.trim();
+    if (!raw) {
+      setError("请先粘贴 Cookie 字符串");
+      return;
+    }
+    const cleaned = raw.replace(/^Cookie:\s*/i, "").trim();
+    setText(cleaned);
+    setQuickText("");
+    setError("");
+    setMsg("已更新到左侧配置，请点击「保存」写入系统");
   }
 
   function stopQrPoll() {
@@ -121,6 +159,13 @@ export default function CookiesPage() {
         stopQrPoll();
         setMsg("扫码登录成功，Cookie 已保存");
         setQr(null);
+        onValidityChange?.("ok");
+        try {
+          const stored = await api<{ text: string }>("/admin/api/cookies");
+          setText(stored.text || "");
+        } catch {
+          // ignore reload failure
+        }
         return;
       }
       const failed =
@@ -142,66 +187,98 @@ export default function CookiesPage() {
 
   return (
     <div className="stack">
-      <section className="panel">
-        <h2>粘贴 115 Cookie</h2>
-        <form className="stack" onSubmit={saveCookies}>
+      <div className="cookie-grid">
+        <section className="panel">
+          <h2>Cookie 配置</h2>
+          <p className="muted">
+            管理员会话下显示已保存的完整 Cookie。修改后点击保存。至少需包含 UID /
+            CID / SEID。
+          </p>
+          <form className="stack" onSubmit={(e) => void saveCookies(e)}>
+            <label>
+              Cookie 文本
+              <textarea
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="UID=...; CID=...; SEID=..."
+                required
+              />
+            </label>
+            <div className="row">
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() => void verify()}
+              >
+                验证
+              </button>
+              <button type="submit" disabled={busy}>
+                保存
+              </button>
+              <button
+                type="button"
+                className="danger"
+                disabled={busy}
+                onClick={() => void clearCookies()}
+              >
+                清除
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section className="panel">
+          <h2>快速更新 Cookie</h2>
+          <p className="muted">
+            粘贴浏览器开发者工具中的 Cookie 字符串，支持{" "}
+            <code>name=value; …</code> 或 <code>Cookie: …</code>。
+          </p>
           <label>
-            Cookie 文本
+            粘贴区
             <textarea
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              placeholder="UID=...; CID=...; SEID=..."
-              required
+              value={quickText}
+              onChange={(e) => setQuickText(e.target.value)}
+              placeholder={"格式1: UID=...; CID=...; SEID=...\n格式2: Cookie: UID=...; CID=..."}
             />
           </label>
           <div className="row">
-            <button type="submit" disabled={busy}>
-              保存
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => applyQuickUpdate()}
+            >
+              更新到左侧
             </button>
             <button
               type="button"
               className="secondary"
               disabled={busy}
-              onClick={() => void verify()}
+              onClick={() => void startQr()}
             >
-              校验
-            </button>
-            <button
-              type="button"
-              className="danger"
-              disabled={busy}
-              onClick={() => void clearCookies()}
-            >
-              清除
+              扫码
             </button>
           </div>
-        </form>
-      </section>
-
-      <section className="panel">
-        <h2>扫码登录</h2>
-        <button type="button" disabled={busy} onClick={() => void startQr()}>
-          开始扫码
-        </button>
-        {qr ? (
-          <div className="stack" style={{ marginTop: "0.75rem" }}>
-            <p className="muted">用 115 App 扫描下方二维码（或打开链接）：</p>
-            <p>
-              <a href={qr.qrcodeUrl} target="_blank" rel="noreferrer">
-                {qr.qrcodeUrl}
-              </a>
-            </p>
-            {qr.qrcodeUrl ? (
-              <img
-                src={qr.qrcodeUrl}
-                alt="115 登录二维码"
-                style={{ maxWidth: 220, background: "#fff", padding: 8 }}
-              />
-            ) : null}
-            {qrStatus ? <div className="msg">{qrStatus}</div> : null}
-          </div>
-        ) : null}
-      </section>
+          {qr ? (
+            <div className="stack" style={{ marginTop: "0.75rem" }}>
+              <p className="muted">用 115 App 扫描下方二维码（或打开链接）：</p>
+              <p>
+                <a href={qr.qrcodeUrl} target="_blank" rel="noreferrer">
+                  {qr.qrcodeUrl}
+                </a>
+              </p>
+              {qr.qrcodeUrl ? (
+                <img
+                  src={qr.qrcodeUrl}
+                  alt="115 登录二维码"
+                  style={{ maxWidth: 220, background: "#fff", padding: 8 }}
+                />
+              ) : null}
+              {qrStatus ? <div className="msg">{qrStatus}</div> : null}
+            </div>
+          ) : null}
+        </section>
+      </div>
 
       {msg ? <div className="msg ok">{msg}</div> : null}
       {error ? <div className="msg error">{error}</div> : null}

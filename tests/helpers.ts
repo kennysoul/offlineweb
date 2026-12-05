@@ -46,6 +46,7 @@ export async function ensureSchema(db: D1Database): Promise<void> {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         path_id TEXT NOT NULL,
+        path_alias TEXT NOT NULL DEFAULT '',
         enabled INTEGER NOT NULL DEFAULT 1,
         token_hash TEXT,
         token_enc TEXT,

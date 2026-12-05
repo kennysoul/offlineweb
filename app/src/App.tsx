@@ -26,17 +26,29 @@ const NAV: { id: Page; label: string }[] = [
   { id: "help", label: "帮助" },
 ];
 
+type CookieNavStatus = "ok" | "bad" | "unknown";
+
 export default function App() {
   const [system, setSystem] = useState<SystemState | null>(null);
   const [authed, setAuthed] = useState(false);
-  const [page, setPage] = useState<Page>("tasks");
+  const [page, setPage] = useState<Page>("submit");
   const [bootError, setBootError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [cookieNav, setCookieNav] = useState<CookieNavStatus>("unknown");
 
   const refreshState = useCallback(async () => {
     const state = await api<SystemState>("/api/system/state");
     setSystem(state);
     return state;
+  }, []);
+
+  const checkCookieValidity = useCallback(async () => {
+    try {
+      await api("/admin/api/cookies/verify", { method: "POST" });
+      setCookieNav("ok");
+    } catch {
+      setCookieNav("bad");
+    }
   }, []);
 
   const probeSession = useCallback(async () => {
@@ -66,20 +78,29 @@ export default function App() {
     try {
       const state = await refreshState();
       if (state.state === "ACTIVE") {
-        await probeSession();
+        const ok = await probeSession();
+        // Cookie validity is checked once per page load/refresh when authed.
+        if (ok) {
+          await checkCookieValidity();
+        } else {
+          setCookieNav("unknown");
+        }
       } else {
         setAuthed(false);
+        setCookieNav("unknown");
       }
     } catch (e) {
       setBootError(errMsg(e));
     } finally {
       setLoading(false);
     }
-  }, [probeSession, refreshState]);
+  }, [checkCookieValidity, probeSession, refreshState]);
 
+  // Run boot once on mount → every browser refresh re-checks Cookie status.
   useEffect(() => {
     void boot();
-  }, [boot]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function logout() {
     try {
@@ -88,6 +109,7 @@ export default function App() {
       // ignore
     }
     setAuthed(false);
+    setCookieNav("unknown");
   }
 
   if (loading) {
@@ -143,16 +165,25 @@ export default function App() {
         <p className="muted">本站管理员 session · credentials: include</p>
       </header>
       <nav className="nav">
-        {NAV.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={page === item.id ? "active" : undefined}
-            onClick={() => setPage(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
+        {NAV.map((item) => {
+          const classes = [
+            page === item.id ? "active" : "",
+            item.id === "cookies" && cookieNav === "ok" ? "nav-cookie-ok" : "",
+            item.id === "cookies" && cookieNav === "bad" ? "nav-cookie-bad" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={classes || undefined}
+              onClick={() => setPage(item.id)}
+            >
+              {item.label}
+            </button>
+          );
+        })}
         <button type="button" className="secondary" onClick={() => void logout()}>
           登出
         </button>
@@ -160,7 +191,9 @@ export default function App() {
       {page === "security" ? (
         <Security state={system} onStateChange={() => void refreshState()} />
       ) : null}
-      {page === "cookies" ? <CookiesPage /> : null}
+      {page === "cookies" ? (
+        <CookiesPage onValidityChange={setCookieNav} />
+      ) : null}
       {page === "users" ? <UsersPage /> : null}
       {page === "submit" ? <SubmitPage /> : null}
       {page === "tasks" ? <TasksPage /> : null}

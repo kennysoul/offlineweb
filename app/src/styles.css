@@ -72,6 +72,25 @@ textarea {
   font-size: 0.9rem;
 }
 
+textarea.url-batch {
+  min-height: 12rem;
+  font-family: inherit;
+  line-height: 1.4;
+}
+
+.cookie-grid {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 900px) {
+  .cookie-grid {
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
+  }
+}
+
 label {
   display: grid;
   gap: 0.3rem;
@@ -79,10 +98,56 @@ label {
   margin-bottom: 0.75rem;
 }
 
+/* Fluid shell: use most of the viewport; leave small side gutters. */
 .layout {
-  max-width: 960px;
+  width: min(100%, 96vw);
+  max-width: 1680px;
   margin: 0 auto;
-  padding: 1rem 1.1rem 2.5rem;
+  padding: 1rem clamp(0.75rem, 2vw, 1.75rem) 2.5rem;
+}
+
+/* Narrow only when explicitly opted in (e.g. create-user card). */
+.form-narrow {
+  max-width: 36rem;
+}
+
+.path-select-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.path-select-label {
+  color: var(--muted);
+  font-size: 0.92rem;
+  white-space: nowrap;
+}
+
+.path-select-row select {
+  flex: 1 1 12rem;
+  min-width: 12rem;
+  width: auto;
+}
+
+.submit-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+
+.submit-actions button {
+  width: 100%;
+}
+
+@media (max-width: 520px) {
+  .submit-actions {
+    grid-template-columns: 1fr;
+  }
+}
+
+.submit-panel textarea.url-batch {
+  min-height: 14rem;
 }
 
 .nav {
@@ -104,6 +169,53 @@ label {
   color: var(--text);
   border-color: var(--border);
   background: var(--panel);
+}
+
+.nav button.nav-cookie-ok {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.nav button.nav-cookie-ok.active {
+  color: var(--ok);
+}
+
+.nav button.nav-cookie-bad {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.nav button.nav-cookie-bad.active {
+  color: var(--danger);
+}
+
+.status-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.status-tabs button {
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 0.45rem 0.85rem;
+  margin-bottom: -1px;
+}
+
+.status-tabs button:hover:not(:disabled) {
+  color: var(--text);
+  background: transparent;
+}
+
+.status-tabs button.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  background: transparent;
+  font-weight: 600;
 }
 
 .panel {
@@ -158,18 +270,35 @@ h2 {
   color: var(--ok);
 }
 
+.table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.92rem;
+  min-width: 640px;
 }
 
 th,
 td {
   text-align: left;
-  padding: 0.45rem 0.35rem;
+  padding: 0.55rem 0.5rem;
   border-bottom: 1px solid var(--border);
-  vertical-align: top;
+  vertical-align: middle;
+}
+
+td .row {
+  flex-wrap: nowrap;
+}
+
+@media (max-width: 720px) {
+  td .row {
+    flex-wrap: wrap;
+  }
 }
 
 code,
@@ -196,4 +325,23 @@ pre {
 .center-card {
   max-width: 420px;
   margin: 3rem auto;
+}
+
+.task-status-finished {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.task-status-downloading {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.task-status-failed {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.task-status-unknown {
+  color: var(--muted);
 }

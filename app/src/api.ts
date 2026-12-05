@@ -48,11 +48,20 @@ export async function api<T = unknown>(
 
 export function errMsg(e: unknown): string {
   if (e instanceof HttpError) {
+    const code = e.body.error || e.body.message || e.message;
+    if (code === "cookie_invalid") {
+      return "115 Cookie 无效或已过期，请到 Cookie 页重新保存/扫码后再试";
+    }
+    if (code === "cookie_not_configured") {
+      return "尚未配置 115 Cookie，请先到 Cookie 页保存";
+    }
     const verify =
       typeof e.body.verify_url === "string" && e.body.verify_url
         ? ` verify_url=${e.body.verify_url}`
         : "";
-    return `${e.message}${verify}`;
+    const errno =
+      typeof e.body.errno === "number" ? ` (errno ${e.body.errno})` : "";
+    return `${e.message}${errno}${verify}`;
   }
   if (e instanceof Error) return e.message;
   return String(e);

@@ -67,20 +67,9 @@ async function createUserWithToken(
     e
   );
   expect(createRes.status).toBe(200);
-  const created = (await createRes.json()) as { id: string };
-
-  const tokenRes = await app.request(
-    `/admin/api/users/${created.id}/token`,
-    {
-      method: "POST",
-      headers: { Cookie: `admin_session=${cookie}` },
-    },
-    e
-  );
-  expect(tokenRes.status).toBe(200);
-  const tokenBody = (await tokenRes.json()) as { token: string };
-  expect(tokenBody.token).toBeTruthy();
-  return { id: created.id, token: tokenBody.token };
+  const created = (await createRes.json()) as { id: string; token: string };
+  expect(created.token).toBeTruthy();
+  return { id: created.id, token: created.token };
 }
 
 function mockSpaceAndAdd(
@@ -148,11 +137,13 @@ describe("API users and /api/v1", () => {
       name: string;
       path_id: string;
       enabled: boolean;
+      token: string;
     };
     expect(created.name).toBe("alice");
     expect(created.path_id).toBe("cid-bound-1");
+    expect((created as { path_alias?: string }).path_alias).toBe("");
     expect(created.enabled).toBe(true);
-    expect(created).not.toHaveProperty("token");
+    expect(created.token.length).toBeGreaterThan(16);
     expect(created).not.toHaveProperty("token_hash");
 
     const listRes = await app.request(
@@ -161,20 +152,13 @@ describe("API users and /api/v1", () => {
       e
     );
     expect(listRes.status).toBe(200);
-    const list = (await listRes.json()) as { users: Array<{ id: string }> };
+    const list = (await listRes.json()) as {
+      users: Array<{ id: string; token?: string }>;
+    };
     expect(list.users.some((u) => u.id === created.id)).toBe(true);
-
-    const tokenRes = await app.request(
-      `/admin/api/users/${created.id}/token`,
-      {
-        method: "POST",
-        headers: { Cookie: `admin_session=${cookie}` },
-      },
-      e
+    expect(list.users.find((u) => u.id === created.id)).not.toHaveProperty(
+      "token"
     );
-    expect(tokenRes.status).toBe(200);
-    const { token } = (await tokenRes.json()) as { token: string };
-    expect(token.length).toBeGreaterThan(16);
 
     const revealRes = await app.request(
       `/admin/api/users/${created.id}/token`,
@@ -183,7 +167,19 @@ describe("API users and /api/v1", () => {
     );
     expect(revealRes.status).toBe(200);
     const revealed = (await revealRes.json()) as { token: string };
-    expect(revealed.token).toBe(token);
+    expect(revealed.token).toBe(created.token);
+
+    const rotateRes = await app.request(
+      `/admin/api/users/${created.id}/token`,
+      {
+        method: "POST",
+        headers: { Cookie: `admin_session=${cookie}` },
+      },
+      e
+    );
+    expect(rotateRes.status).toBe(200);
+    const { token } = (await rotateRes.json()) as { token: string };
+    expect(token).not.toBe(created.token);
 
     const patchRes = await app.request(
       `/admin/api/users/${created.id}`,
@@ -204,6 +200,34 @@ describe("API users and /api/v1", () => {
     };
     expect(patched.path_id).toBe("cid-updated");
     expect(patched.enabled).toBe(false);
+
+    const delRes = await app.request(
+      `/admin/api/users/${created.id}`,
+      {
+        method: "DELETE",
+        headers: { Cookie: `admin_session=${cookie}` },
+      },
+      e
+    );
+    expect(delRes.status).toBe(200);
+
+    const listAfter = await app.request(
+      "/admin/api/users",
+      { headers: { Cookie: `admin_session=${cookie}` } },
+      e
+    );
+    const after = (await listAfter.json()) as { users: Array<{ id: string }> };
+    expect(after.users.some((u) => u.id === created.id)).toBe(false);
+
+    const delMissing = await app.request(
+      `/admin/api/users/${created.id}`,
+      {
+        method: "DELETE",
+        headers: { Cookie: `admin_session=${cookie}` },
+      },
+      e
+    );
+    expect(delMissing.status).toBe(404);
   });
 
   it("GET /api/v1/me returns name/path_id/enabled without token", async () => {
@@ -226,6 +250,36 @@ describe("API users and /api/v1", () => {
     expect(body).not.toHaveProperty("token");
   });
 
+  it("create user accepts path_alias", async () => {
+    const e = testEnv();
+    await setupAdmin(e);
+    const cookie = await sessionCookie(e);
+
+    const createRes = await app.request(
+      "/admin/api/users",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `admin_session=${cookie}`,
+        },
+        body: JSON.stringify({
+          name: "kenny",
+          path_id: "cid-movies",
+          path_alias: "电影库",
+        }),
+      },
+      e
+    );
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as {
+      path_id: string;
+      path_alias: string;
+    };
+    expect(created.path_id).toBe("cid-movies");
+    expect(created.path_alias).toBe("电影库");
+  });
+
   it("empty path_id is allowed; tasks omit wp_path_id (115 default 云下载)", async () => {
     const e = testEnv();
     await setupAdmin(e);
@@ -244,18 +298,13 @@ describe("API users and /api/v1", () => {
       e
     );
     expect(createRes.status).toBe(200);
-    const created = (await createRes.json()) as { id: string; path_id: string };
+    const created = (await createRes.json()) as {
+      id: string;
+      path_id: string;
+      token: string;
+    };
     expect(created.path_id).toBe("");
-
-    const tokenRes = await app.request(
-      `/admin/api/users/${created.id}/token`,
-      {
-        method: "POST",
-        headers: { Cookie: `admin_session=${cookie}` },
-      },
-      e
-    );
-    const { token } = (await tokenRes.json()) as { token: string };
+    const { token } = created;
     await save115Cookies(e, {
       UID: "1234567_D1_100",
       CID: "cid",

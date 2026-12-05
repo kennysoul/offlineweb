@@ -180,35 +180,37 @@ export default function Security({ state, onStateChange }: Props) {
         {passkeys.length === 0 ? (
           <p className="muted">尚未注册 Passkey</p>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>名称</th>
-                <th>ID</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {passkeys.map((pk) => (
-                <tr key={pk.id}>
-                  <td>{pk.name || "（未命名）"}</td>
-                  <td>
-                    <code>{pk.id.slice(0, 8)}…</code>
-                  </td>
-                  <td>
-                    <button
-                      type="button"
-                      className="danger"
-                      disabled={busy}
-                      onClick={() => void deletePasskey(pk.id)}
-                    >
-                      删除
-                    </button>
-                  </td>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>名称</th>
+                  <th>ID</th>
+                  <th />
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {passkeys.map((pk) => (
+                  <tr key={pk.id}>
+                    <td>{pk.name || "（未命名）"}</td>
+                    <td>
+                      <code>{pk.id.slice(0, 8)}…</code>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={busy}
+                        onClick={() => void deletePasskey(pk.id)}
+                      >
+                        删除
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
 

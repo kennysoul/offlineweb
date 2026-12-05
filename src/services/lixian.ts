@@ -16,6 +16,7 @@ export type AddResult = {
   message?: string;
 };
 
+/** Mirrors 115 plus: uid from UID cookie + sign from offline space. */
 export type Auth115 = {
   cookieHeader: string;
   uid: string;
@@ -34,55 +35,71 @@ export type SimpleResult = {
   message?: string;
 };
 
-function headers(cookieHeader: string): HeadersInit {
+/** Cookie + UA for all 115 calls (Workers have no browser credentials). */
+function cookieHeaders(cookieHeader: string): HeadersInit {
   return {
     Cookie: cookieHeader,
     "User-Agent": UA_115,
   };
 }
 
-function coerceSign(sign: unknown): string | undefined {
-  if (typeof sign === "string" && sign.length > 0) return sign;
-  if (typeof sign === "number" && Number.isFinite(sign)) return String(sign);
-  return undefined;
-}
+type SpacePayload = {
+  state?: unknown;
+  sign?: unknown;
+};
 
-async function fetchSpace(
+/**
+ * GET offline space — shared by verify (state) and get115Sign (sign).
+ * Do not gate on Content-Type: Workers often see charset/odd types;
+ * 115 plus verifies with response.json() after response.ok.
+ */
+async function fetchOfflineSpace(
   cookieHeader: string
-): Promise<{ state: boolean; sign?: string } | null> {
+): Promise<{ ok: false } | { ok: true; data: SpacePayload }> {
   const url = `${SPACE_URL}&_=${Date.now()}`;
   const res = await fetch(url, {
     method: "GET",
-    headers: headers(cookieHeader),
+    headers: cookieHeaders(cookieHeader),
   });
-  if (!res.ok) return null;
+  if (!res.ok) return { ok: false };
   try {
-    const data = (await res.json()) as { state?: boolean; sign?: unknown };
-    return {
-      state: data.state === true,
-      sign: coerceSign(data.sign),
-    };
+    const data = (await res.json()) as SpacePayload;
+    return { ok: true, data };
   } catch {
-    return null;
+    return { ok: false };
   }
+}
+
+function coerceSign(sign: unknown): string {
+  if (typeof sign === "string" && sign) return sign;
+  if (typeof sign === "number" && Number.isFinite(sign)) return String(sign);
+  return "";
+}
+
+/** 115 plus `get115Sign`: return sign string (may be empty). */
+async function get115Sign(cookieHeader: string): Promise<string> {
+  const space = await fetchOfflineSpace(cookieHeader);
+  if (!space.ok) return "";
+  return coerceSign(space.data.sign);
 }
 
 export type AuthResolve =
   | { ok: true; auth: Auth115 }
   | { ok: false; message: "cookie_not_configured" | "cookie_invalid" };
 
-/** Distinguish missing cookie blob vs stored-but-unusable auth. */
+/**
+ * Ready for add_task_url (115 plus addOfflineDownload):
+ * need uid + non-empty sign.
+ */
 export async function resolve115Auth(env: Env): Promise<AuthResolve> {
   const cookies = await load115Cookies(env);
   if (!cookies) return { ok: false, message: "cookie_not_configured" };
   const uid = uidFromCookies(cookies);
   if (!uid) return { ok: false, message: "cookie_invalid" };
   const cookieHeader = cookieHeaderFromMap(cookies);
-  const space = await fetchSpace(cookieHeader);
-  if (!space || !space.state || !space.sign) {
-    return { ok: false, message: "cookie_invalid" };
-  }
-  return { ok: true, auth: { cookieHeader, uid, sign: space.sign } };
+  const sign = await get115Sign(cookieHeader);
+  if (!sign) return { ok: false, message: "cookie_invalid" };
+  return { ok: true, auth: { cookieHeader, uid, sign } };
 }
 
 export async function get115Auth(env: Env): Promise<Auth115 | null> {
@@ -105,6 +122,13 @@ function captchaVerifyUrl(data: Record<string, unknown>): string {
   return `https://captchaapi.115.com/?ac=security_code&type=web&cb=Close${rid}_${ts}&client=pc`;
 }
 
+/**
+ * Path rules from 115 plus `addOfflineDownload`:
+ * - default: omit wp_path_id → 云下载
+ * - savepath starts with / → wp_path_id=0 + savepath
+ * - else treat as CID → wp_path_id only
+ * Admin may also pass wp_path_id (CID) directly.
+ */
 function buildPathParams(opts: {
   wp_path_id?: string;
   savepath?: string;
@@ -112,7 +136,7 @@ function buildPathParams(opts: {
   const out: Record<string, string> = {};
   if (opts.wp_path_id !== undefined && opts.wp_path_id !== "") {
     out.wp_path_id = opts.wp_path_id;
-    if (opts.savepath) out.savepath = opts.savepath;
+    if (opts.savepath?.trim()) out.savepath = opts.savepath.trim();
     return out;
   }
   if (opts.savepath && opts.savepath.trim()) {
@@ -127,6 +151,11 @@ function buildPathParams(opts: {
   return out;
 }
 
+/**
+ * Same request shape as 115 plus `addOfflineDownload`:
+ * POST add_task_url with url + uid + sign (+ optional path),
+ * headers Content-Type / Cache-Control / Pragma (+ Cookie/UA for Workers).
+ */
 export async function addTaskUrl(
   env: Env,
   opts: { url: string; wp_path_id?: string; savepath?: string }
@@ -147,8 +176,10 @@ export async function addTaskUrl(
   const res = await fetch(`${LIXIAN_BASE}add_task_url`, {
     method: "POST",
     headers: {
-      ...headers(auth.cookieHeader),
+      ...cookieHeaders(auth.cookieHeader),
       "Content-Type": "application/x-www-form-urlencoded",
+      "Cache-Control": "no-cache",
+      Pragma: "no-cache",
     },
     body: new URLSearchParams(params),
   });
@@ -181,6 +212,11 @@ export async function addTaskUrl(
     };
   }
 
+  // errno 99 = login expired (115 plus sendMagnetLink)
+  if (data.errno === 99) {
+    return { ok: false, message: "cookie_invalid", errno: 99 };
+  }
+
   if (
     data.state === true ||
     data.state === 1 ||
@@ -197,7 +233,7 @@ export async function addTaskUrl(
     (typeof data.error_msg === "string" && data.error_msg) ||
     (typeof data.error === "string" && data.error) ||
     (typeof data.errormsg === "string" && data.errormsg) ||
-    (typeof data.errno === "number" ? `errno_${data.errno}` : "add_task_failed");
+    (typeof data.errno === "number" ? `errno: ${data.errno}` : "add_task_failed");
 
   return {
     ok: false,
@@ -216,13 +252,18 @@ export async function listTasks(
 
   const page = opts.page ?? 1;
   const limit = opts.limit ?? 50;
-  const status = opts.status ?? 0;
+  // 115 task_lists filter: 0=all 1=wait 2=downloading 3=finished 4=failed
+  // (distinct from each task's own status field: 1=downloading 2=finished -1/0=failed)
+  let status = opts.status ?? 0;
+  if (status === -1) status = 4;
 
   const res = await fetch(`${LIXIAN_BASE}task_lists`, {
     method: "POST",
     headers: {
-      ...headers(auth.cookieHeader),
+      ...cookieHeaders(auth.cookieHeader),
       "Content-Type": "application/x-www-form-urlencoded",
+      "Cache-Control": "no-cache",
+      Pragma: "no-cache",
     },
     body: new URLSearchParams({
       uid: auth.uid,
@@ -286,8 +327,10 @@ async function hashAction(
   const res = await fetch(`${LIXIAN_BASE}${ac}`, {
     method: "POST",
     headers: {
-      ...headers(auth.cookieHeader),
+      ...cookieHeaders(auth.cookieHeader),
       "Content-Type": "application/x-www-form-urlencoded",
+      "Cache-Control": "no-cache",
+      Pragma: "no-cache",
     },
     body: new URLSearchParams({
       hash,
@@ -338,8 +381,10 @@ export async function clearTasks(
   const res = await fetch(`${LIXIAN_BASE}task_clear`, {
     method: "POST",
     headers: {
-      ...headers(auth.cookieHeader),
+      ...cookieHeaders(auth.cookieHeader),
       "Content-Type": "application/x-www-form-urlencoded",
+      "Cache-Control": "no-cache",
+      Pragma: "no-cache",
     },
     body: new URLSearchParams({
       flag: String(flag),
@@ -364,15 +409,22 @@ export async function clearTasks(
   }
 }
 
+/**
+ * 115 plus `verifyCookieValidity` (edit.js):
+ * GET ac=space → valid iff `data.state === true` (does not require sign).
+ */
 export async function verify115Cookies(
   env: Env
 ): Promise<{ ok: boolean; message?: string }> {
   const cookies = await load115Cookies(env);
   if (!cookies) return { ok: false, message: "cookie_not_configured" };
   const cookieHeader = cookieHeaderFromMap(cookies);
-  const space = await fetchSpace(cookieHeader);
-  if (!space || !space.state) {
+  const space = await fetchOfflineSpace(cookieHeader);
+  if (!space.ok) {
     return { ok: false, message: "cookie_invalid" };
   }
-  return { ok: true };
+  if (space.data.state === true) {
+    return { ok: true };
+  }
+  return { ok: false, message: "cookie_invalid" };
 }

@@ -1,43 +1,79 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, errMsg } from "../api";
 
+type ApiUser = {
+  id: string;
+  name: string;
+  path_id: string;
+  path_alias: string;
+  enabled: boolean;
+};
+
+function pathLabel(u: ApiUser): string {
+  const alias = (u.path_alias || "").trim();
+  const path = u.path_id || "云下载";
+  return `${alias || u.name}（${path}）`;
+}
+
 export default function SubmitPage() {
-  const [url, setUrl] = useState("");
+  const [urlText, setUrlText] = useState("");
   const [pathId, setPathId] = useState("");
-  const [savepath, setSavepath] = useState("");
-  const [file, setFile] = useState<File | null>(null);
+  const [users, setUsers] = useState<ApiUser[]>([]);
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const torrentInputRef = useRef<HTMLInputElement>(null);
 
-  async function submitUrl(e: FormEvent) {
-    e.preventDefault();
+  useEffect(() => {
+    void api<{ users: ApiUser[] }>("/admin/api/users")
+      .then((data) => setUsers((data.users ?? []).filter((u) => u.enabled)))
+      .catch(() => setUsers([]));
+  }, []);
+
+  async function submitUrl(e?: FormEvent) {
+    e?.preventDefault();
+    const urls = urlText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (urls.length === 0) {
+      setError("请至少填写一条链接");
+      return;
+    }
+
     setBusy(true);
     setError("");
     setMsg("");
+    let ok = 0;
+    const failures: string[] = [];
     try {
-      const body: Record<string, string> = { url };
-      if (pathId.trim()) body.path_id = pathId.trim();
-      if (savepath.trim()) body.savepath = savepath.trim();
-      await api("/admin/api/tasks", {
-        method: "POST",
-        body: JSON.stringify(body),
-      });
-      setMsg("链接任务已提交");
-      setUrl("");
-    } catch (err) {
-      setError(errMsg(err));
+      for (const url of urls) {
+        const body: Record<string, string> = { url };
+        if (pathId.trim()) body.path_id = pathId.trim();
+        try {
+          await api("/admin/api/tasks", {
+            method: "POST",
+            body: JSON.stringify(body),
+          });
+          ok += 1;
+        } catch (err) {
+          failures.push(`${url}: ${errMsg(err)}`);
+        }
+      }
+      if (ok > 0) {
+        setMsg(`已提交 ${ok}/${urls.length} 条`);
+        if (failures.length === 0) setUrlText("");
+      }
+      if (failures.length > 0) {
+        setError(failures.join("\n"));
+      }
     } finally {
       setBusy(false);
     }
   }
 
-  async function submitTorrent(e: FormEvent) {
-    e.preventDefault();
-    if (!file) {
-      setError("请选择种子文件");
-      return;
-    }
+  async function onTorrentPicked(file: File | null) {
+    if (!file) return;
     setBusy(true);
     setError("");
     setMsg("");
@@ -45,68 +81,75 @@ export default function SubmitPage() {
       const form = new FormData();
       form.append("file", file);
       if (pathId.trim()) form.append("path_id", pathId.trim());
-      if (savepath.trim()) form.append("savepath", savepath.trim());
       await api("/admin/api/tasks/torrent", { method: "POST", body: form });
-      setMsg("种子任务已提交（已转 magnet）");
-      setFile(null);
+      setMsg(`种子已提交：${file.name}`);
     } catch (err) {
       setError(errMsg(err));
     } finally {
       setBusy(false);
+      if (torrentInputRef.current) torrentInputRef.current.value = "";
     }
   }
 
   return (
     <div className="stack">
-      <section className="panel">
-        <h2>提交链接 / Magnet</h2>
-        <form className="stack" onSubmit={submitUrl}>
-          <label>
-            URL
-            <input
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="magnet:?xt=urn:btih:… 或 http(s) 链接"
-              required
-            />
-          </label>
-          <label>
-            path_id 覆盖（可选）
-            <input
+      <section className="panel submit-panel">
+        <h2>提交</h2>
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            void submitUrl(e);
+          }}
+        >
+          <textarea
+            className="url-batch"
+            value={urlText}
+            onChange={(e) => setUrlText(e.target.value)}
+            placeholder="输入磁力链接或 HTTP 链接（每行一条，可批量）"
+            aria-label="链接"
+          />
+
+          <div className="path-select-row">
+            <span className="path-select-label">下载路径</span>
+            <select
               value={pathId}
               onChange={(e) => setPathId(e.target.value)}
-              placeholder="留空则用默认云下载路径"
-            />
-          </label>
-          <label>
-            savepath 覆盖（可选）
-            <input
-              value={savepath}
-              onChange={(e) => setSavepath(e.target.value)}
-              placeholder="/Movies/…"
-            />
-          </label>
-          <button type="submit" disabled={busy}>
-            提交链接
-          </button>
-        </form>
-      </section>
+              aria-label="下载路径"
+            >
+              <option value="">默认（云下载）</option>
+              {users
+                .filter((u) => u.path_id.trim() !== "")
+                .map((u) => (
+                  <option key={u.id} value={u.path_id}>
+                    {pathLabel(u)}
+                  </option>
+                ))}
+            </select>
+          </div>
 
-      <section className="panel">
-        <h2>提交种子</h2>
-        <form className="stack" onSubmit={submitTorrent}>
-          <label>
-            .torrent 文件
-            <input
-              type="file"
-              accept=".torrent,application/x-bittorrent"
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            />
-          </label>
-          <p className="muted">路径覆盖字段与上方共用。</p>
-          <button type="submit" disabled={busy}>
-            提交种子
-          </button>
+          <div className="submit-actions">
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => torrentInputRef.current?.click()}
+            >
+              上传种子
+            </button>
+            <button type="submit" disabled={busy}>
+              发到云下载
+            </button>
+          </div>
+
+          <input
+            ref={torrentInputRef}
+            type="file"
+            accept=".torrent,application/x-bittorrent"
+            hidden
+            onChange={(e) => {
+              void onTorrentPicked(e.target.files?.[0] ?? null);
+            }}
+          />
         </form>
       </section>
 

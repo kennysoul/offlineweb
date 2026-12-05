@@ -83,7 +83,7 @@ describe("lixian client", () => {
         const headers = new Headers(init?.headers);
         expect(headers.get("User-Agent")).toBe(UA);
         expect(headers.get("Cookie")).toContain("UID=");
-        return new Response(JSON.stringify({ state: true, sign: "sign-abc" }), {
+        return new Response(JSON.stringify({ sign: "sign-abc" }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -91,11 +91,13 @@ describe("lixian client", () => {
       if (url.includes("ac=add_task_url")) {
         const headers = new Headers(init?.headers);
         expect(headers.get("User-Agent")).toBe(UA);
+        expect(headers.get("Cache-Control")).toBe("no-cache");
         expect(init?.method).toBe("POST");
         const body = String(init?.body ?? "");
         expect(body).toContain("url=");
         expect(body).toContain("uid=1234567");
         expect(body).toContain("sign=sign-abc");
+        expect(body).not.toContain("time=");
         expect(body).toContain("wp_path_id=12345");
         return new Response(
           JSON.stringify({ state: true, data: { info_hash: "abc" } }),
@@ -390,6 +392,48 @@ describe("admin cookie routes", () => {
     const auth = await get115Auth(e);
     expect(auth?.uid).toBe("1234567");
     expect(auth?.sign).toBe("s1");
+  });
+
+  it("GET /admin/api/cookies returns full text for admin", async () => {
+    const e = testEnv();
+    await setupAdmin(e);
+    const cookie = await sessionCookie(e);
+
+    const empty = await app.request(
+      "/admin/api/cookies",
+      { headers: { Cookie: `admin_session=${cookie}` } },
+      e
+    );
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual({ configured: false, text: "" });
+
+    await app.request(
+      "/admin/api/cookies",
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `admin_session=${cookie}`,
+        },
+        body: JSON.stringify({ text: "UID=9_D1_9; CID=c; SEID=s" }),
+      },
+      e
+    );
+
+    const got = await app.request(
+      "/admin/api/cookies",
+      { headers: { Cookie: `admin_session=${cookie}` } },
+      e
+    );
+    expect(got.status).toBe(200);
+    const body = (await got.json()) as { configured: boolean; text: string };
+    expect(body.configured).toBe(true);
+    expect(body.text).toContain("UID=9_D1_9");
+    expect(body.text).toContain("CID=c");
+    expect(body.text).toContain("SEID=s");
+
+    const unauth = await app.request("/admin/api/cookies", {}, e);
+    expect(unauth.status).toBe(401);
   });
 
   it("POST verify and DELETE cookies require admin", async () => {
