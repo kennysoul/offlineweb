@@ -20,6 +20,18 @@ import {
 const CHALLENGE_TTL_SECONDS = 300;
 const RP_NAME = "offlineweb";
 
+export const PASSKEY_AUTH_ATTEMPT_COOKIE = "passkey_auth_attempt";
+
+export function passkeyAttemptCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: true,
+    sameSite: "Lax" as const,
+    path: "/",
+    maxAge: CHALLENGE_TTL_SECONDS,
+  };
+}
+
 export type StoredPasskey = {
   id: string;
   admin_id: string;
@@ -143,14 +155,16 @@ export async function createAuthenticationOptions(
     return { error: "no_passkeys" as const };
   }
 
+  const attemptId = crypto.randomUUID();
   const challenge = randomChallenge();
   await setEphemeralSetting(
     env.DB,
-    challengeKey("auth", "login"),
+    challengeKey("auth", attemptId),
     challenge,
     CHALLENGE_TTL_SECONDS
   );
   return {
+    attemptId,
     options: authenticationOptionsJSON({
       rpID,
       challenge,
@@ -162,11 +176,15 @@ export async function createAuthenticationOptions(
 export async function verifyAuthentication(
   env: Env,
   requestUrl: string,
-  response: AuthenticationResponseJSON
+  response: AuthenticationResponseJSON,
+  attemptId: string
 ): Promise<{ ok: true; adminId: string } | { ok: false; error: string }> {
+  if (!attemptId) {
+    return { ok: false, error: "challenge_expired_or_missing" };
+  }
   const expectedChallenge = await consumeEphemeralSetting(
     env.DB,
-    challengeKey("auth", "login")
+    challengeKey("auth", attemptId)
   );
   if (!expectedChallenge) {
     return { ok: false, error: "challenge_expired_or_missing" };

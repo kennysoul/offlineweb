@@ -108,13 +108,17 @@ export default function Security({ state, onStateChange }: Props) {
         method: "PUT",
         body: JSON.stringify({ issuer, clientId, clientSecret, redirectUri }),
       });
-      setMsg("pauth 配置已保存");
+      setMsg("pauth 客户端配置已保存；请点击「绑定身份」完成管理员绑定后才会启用登录。");
       onStateChange();
     } catch (err) {
       setError(errMsg(err));
     } finally {
       setBusy(false);
     }
+  }
+
+  function bindPauth() {
+    window.location.href = "/admin/api/security/pauth/bind";
   }
 
   async function clearPauth() {
@@ -209,8 +213,14 @@ export default function Security({ state, onStateChange }: Props) {
       <section className="panel">
         <h2>pauth</h2>
         <p className="muted">
-          状态：{state.pauthConfigured ? "已配置" : "未配置"}。Issuer 示例用{" "}
-          <code>auth.example.com</code>。
+          状态：
+          {state.pauthConfigured
+            ? "已绑定（可用于登录）"
+            : state.pauthClientConfigured
+              ? "客户端已保存，尚未绑定身份"
+              : "未配置"}
+          。Issuer 示例用 <code>auth.example.com</code>。须在本站完成身份绑定，不会自动映射任意
+          pauth 用户为管理员。
         </p>
         <form className="stack" onSubmit={savePauth}>
           <label>
@@ -245,7 +255,15 @@ export default function Security({ state, onStateChange }: Props) {
             <button
               type="button"
               className="secondary"
-              disabled={busy || !state.pauthConfigured}
+              disabled={busy || !state.pauthClientConfigured}
+              onClick={bindPauth}
+            >
+              绑定身份
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy || (!state.pauthConfigured && !state.pauthClientConfigured)}
               onClick={() => void clearPauth()}
             >
               断开 pauth

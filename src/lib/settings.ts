@@ -41,8 +41,12 @@ export async function consumeEphemeralSetting(
   db: D1Database,
   key: string
 ): Promise<string | null> {
-  const raw = await getSetting(db, key);
-  await deleteSetting(db, key);
+  // Atomic consume: DELETE … RETURNING so concurrent readers cannot both win.
+  const row = await db
+    .prepare("DELETE FROM settings WHERE key = ?1 RETURNING value")
+    .bind(key)
+    .first<{ value: string }>();
+  const raw = row?.value;
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as { v?: string; exp?: number };

@@ -10,6 +10,7 @@ import adminTasks from "./routes/admin-tasks";
 import apiV1 from "./routes/api-v1";
 import type { AdminVariables } from "./middleware/admin-session";
 import type { ApiVariables } from "./middleware/api-token";
+import { csrfOrigin } from "./middleware/csrf-origin";
 
 type AppVariables = AdminVariables & Partial<ApiVariables>;
 
@@ -19,6 +20,8 @@ app.get("/api/system/state", async (c) => {
   const state = await getSystemState(c.env.DB);
   return c.json(state);
 });
+
+app.use("/admin/api/*", csrfOrigin);
 
 app.route("/", setup);
 app.route("/", adminAuth);

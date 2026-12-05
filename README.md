@@ -13,7 +13,7 @@
 - **双层权限与目录隔离模型**：
   - **管理端**：支持初始化向导、密码、Passkey（WebAuthn）与可选外部身份服务（pauth）。管理 115 Cookie 状态、系统安全策略、API 用户及目录绑定。
   - **API 端**：普通用户或第三方工具（如 Tampermonkey 脚本、下载器自动化插件）仅通过 HTTP Bearer Token 提交任务，无管理界面权限，系统严格强制其任务写入预设的 115 目录（CID）。
-- **多登录方式与防爆破加固**：支持生物识别 Passkey 免密登录；支持接入基于 OIDC 协议的 pauth；在配置好至少一种备用登录方式后，支持彻底停用密码登录。
+- **多登录方式**：支持生物识别 Passkey 免密登录；支持接入基于 OIDC 协议的 pauth（须在本站完成身份绑定）；Setup 密码最短 8 位；在配置好至少一种备用登录方式后，支持彻底停用密码登录。生产环境建议在 Cloudflare 侧为登录相关路径配置 Rate Limiting（本应用未内置防爆破限流）。
 - **公开仓库零泄露**：预置配置文件仅包含占位域名（`offline.example.com` / `auth.example.com`）与零 UUID，所有敏感配置与密钥均通过本地环境变量文件或 Workers Secrets 注入。
 
 ---
@@ -59,9 +59,10 @@ cp .dev.vars.example .dev.vars
 cp wrangler.local.jsonc.example wrangler.local.jsonc
 ```
 
-确保 `.dev.vars` 中包含 32 字符以上的密钥：
+确保 `.dev.vars` 中包含加密密钥与 Origin：
 
 ```ini
+# 当前为 D1 不透明会话，SESSION_SECRET 可选/预留（签名 cookie 时再启用）
 SESSION_SECRET=example-session-secret-at-least-32-chars-long
 TOKEN_ENC_KEY=example-token-encryption-key-32b
 ORIGIN=https://offline.example.com
@@ -134,11 +135,11 @@ database_id = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 通过 Wrangler 向 Cloudflare 安全存储注入敏感密钥：
 
 ```bash
-# 会话签名密钥（建议为 32 字节以上随机安全字符串）
-npx wrangler secret put SESSION_SECRET
-
 # 凭据 AES-GCM 静态加密主密钥（建议为 32 字节高强度随机字符串）
 npx wrangler secret put TOKEN_ENC_KEY
+
+# 可选/预留：当前会话为 D1 不透明 ID，不依赖 SESSION_SECRET；若日后改为签名 cookie 再配置
+# npx wrangler secret put SESSION_SECRET
 ```
 
 ### 第四步：执行 D1 数据库迁移
@@ -202,13 +203,15 @@ offlineweb 支持对接独立的外部身份验证服务（如 pauth）：
   - **Client ID**：在 pauth 处申请的客户端标识
   - **Client Secret**：在 pauth 处生成的客户端密钥（静态加密存储）
   - **Redirect URI**：固定填写为 `https://offline.example.com/auth/callback`
-- 保存后，登录页将出现「使用 pauth 登录」选项。认证通过后将自动映射并建立本站管理员 Session。
+- 保存客户端配置后，须在已登录的管理会话中点击「绑定身份」：完成 OIDC 回调后本站会存储该 pauth `sub` 并启用登录。仅匹配已绑定 `sub` 的回调才会建立本站管理员 Session（不会把任意成功换票映射为管理员）。
+- 绑定成功后，登录页才会出现「使用 pauth 登录」选项。
 
-### 3. 停用密码登录（防暴力破解）
+### 3. 停用密码登录
 
 - 当系统已绑定 **至少一种** 非密码登录方式（Passkey 或 pauth）时，管理员可以在设置中将「密码登录」开关切换为关闭状态。
-- 关闭后，登录界面将隐藏密码输入框并拒绝一切密码登录请求，彻底消除弱口令与爆破风险。
+- 关闭后，登录界面将隐藏密码输入框并拒绝一切密码登录请求。
 - **防锁死保护**：若未绑定任何 Passkey 或 pauth，系统强制禁止关闭密码登录。
+- Setup 要求密码至少 8 位。应用本身不做登录防爆破限流；若公网暴露，请在 Cloudflare 为 `/admin/api/login/*` 等路径配置 Rate Limiting。
 
 ---
 

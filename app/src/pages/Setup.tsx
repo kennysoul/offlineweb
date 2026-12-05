@@ -41,12 +41,13 @@ export default function Setup({ onDone }: Props) {
           />
         </label>
         <label>
-          密码
+          密码（至少 8 位）
           <input
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             autoComplete="new-password"
+            minLength={8}
             required
           />
         </label>

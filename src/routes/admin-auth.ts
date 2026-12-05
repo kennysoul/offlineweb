@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { setCookie, getCookie, deleteCookie } from "hono/cookie";
 import type { Env } from "../env";
 import { hashPassword, verifyPassword } from "../lib/crypto";
+import { validatePasswordLength } from "../lib/password";
 import { setSetting } from "../lib/settings";
 import {
   ADMIN_SESSION_COOKIE,
@@ -16,9 +17,12 @@ import {
 } from "../lib/system-state";
 import { requireAdmin, type AdminVariables } from "../middleware/admin-session";
 import {
+  beginPauthBind,
   beginPauthLogin,
   clearPauthConfig,
-  exchangePauthCode,
+  completePauthCallback,
+  PAUTH_ATTEMPT_COOKIE,
+  pauthAttemptCookieOptions,
   savePauthConfig,
 } from "../services/pauth";
 
@@ -49,6 +53,13 @@ adminAuth.post("/admin/api/login/password", async (c) => {
   const password = body.password ?? "";
   if (!username || !password) {
     return c.json({ error: "username_and_password_required" }, 400);
+  }
+
+  const lenCheck = validatePasswordLength(password);
+  if (!lenCheck.ok) {
+    // Still run a dummy verify path shape for wrong-length guesses.
+    await verifyAgainstTimingDummy(password);
+    return c.json({ error: "invalid_credentials" }, 401);
   }
 
   const admin = await c.env.DB.prepare(
@@ -153,7 +164,7 @@ adminAuth.put("/admin/api/security/pauth", requireAdmin, async (c) => {
   } catch {
     return c.json({ error: "incomplete_pauth_config" }, 400);
   }
-  return c.json({ ok: true });
+  return c.json({ ok: true, enabled: false });
 });
 
 adminAuth.delete("/admin/api/security/pauth", requireAdmin, async (c) => {
@@ -167,11 +178,32 @@ adminAuth.delete("/admin/api/security/pauth", requireAdmin, async (c) => {
   return c.json({ ok: true });
 });
 
+/** Start OIDC bind while an admin session is present (stores pauth sub on callback). */
+adminAuth.get("/admin/api/security/pauth/bind", requireAdmin, async (c) => {
+  const result = await beginPauthBind(c.env, c.get("adminId"));
+  if (!result.ok) {
+    return c.json({ error: result.error }, 400);
+  }
+  setCookie(
+    c,
+    PAUTH_ATTEMPT_COOKIE,
+    result.attemptId,
+    pauthAttemptCookieOptions()
+  );
+  return c.redirect(result.url, 302);
+});
+
 adminAuth.get("/admin/api/login/pauth/start", async (c) => {
   const result = await beginPauthLogin(c.env);
   if (!result.ok) {
     return c.json({ error: result.error }, 400);
   }
+  setCookie(
+    c,
+    PAUTH_ATTEMPT_COOKIE,
+    result.attemptId,
+    pauthAttemptCookieOptions()
+  );
   return c.redirect(result.url, 302);
 });
 
@@ -182,19 +214,15 @@ adminAuth.get("/auth/callback", async (c) => {
     return c.json({ error: "code_and_state_required" }, 400);
   }
 
-  const exchanged = await exchangePauthCode(c.env, code, state);
-  if (!exchanged.ok) {
-    return c.json({ error: exchanged.error }, 400);
+  const attemptId = getCookie(c, PAUTH_ATTEMPT_COOKIE) ?? "";
+  deleteCookie(c, PAUTH_ATTEMPT_COOKIE, pauthAttemptCookieOptions());
+
+  const completed = await completePauthCallback(c.env, code, state, attemptId);
+  if (!completed.ok) {
+    return c.json({ error: completed.error }, 400);
   }
 
-  const admin = await c.env.DB.prepare(
-    "SELECT id FROM admins ORDER BY created_at ASC LIMIT 1"
-  ).first<{ id: string }>();
-  if (!admin) {
-    return c.json({ error: "admin_not_found" }, 500);
-  }
-
-  const sessionId = await createAdminSession(c.env, admin.id);
+  const sessionId = await createAdminSession(c.env, completed.adminId);
   setCookie(c, ADMIN_SESSION_COOKIE, sessionId, sessionCookieOptions());
   return c.redirect("/", 302);
 });

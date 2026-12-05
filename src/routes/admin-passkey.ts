@@ -1,11 +1,13 @@
 import { Hono } from "hono";
-import { setCookie } from "hono/cookie";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Env } from "../env";
 import {
   createAuthenticationOptions,
   createRegistrationOptions,
   deletePasskeyForAdmin,
   listPasskeysForAdmin,
+  PASSKEY_AUTH_ATTEMPT_COOKIE,
+  passkeyAttemptCookieOptions,
   verifyAndStoreRegistration,
   verifyAuthentication,
 } from "../lib/passkey";
@@ -90,6 +92,12 @@ adminPasskey.post("/admin/api/login/passkey/options", async (c) => {
   if ("error" in result) {
     return c.json({ error: result.error }, 400);
   }
+  setCookie(
+    c,
+    PASSKEY_AUTH_ATTEMPT_COOKIE,
+    result.attemptId,
+    passkeyAttemptCookieOptions()
+  );
   return c.json(result.options);
 });
 
@@ -101,7 +109,15 @@ adminPasskey.post("/admin/api/login/passkey/verify", async (c) => {
     return c.json({ error: "invalid_json" }, 400);
   }
 
-  const result = await verifyAuthentication(c.env, c.req.url, body);
+  const attemptId = getCookie(c, PASSKEY_AUTH_ATTEMPT_COOKIE) ?? "";
+  deleteCookie(c, PASSKEY_AUTH_ATTEMPT_COOKIE, passkeyAttemptCookieOptions());
+
+  const result = await verifyAuthentication(
+    c.env,
+    c.req.url,
+    body,
+    attemptId
+  );
   if (!result.ok) {
     return c.json({ error: result.error }, 401);
   }

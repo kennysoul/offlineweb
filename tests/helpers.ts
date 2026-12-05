@@ -77,3 +77,35 @@ export function parseSetCookie(header: string | null): string | null {
   if (eq < 0) return null;
   return first.slice(eq + 1);
 }
+
+/** Read a named cookie from a Response (supports multiple Set-Cookie). */
+export function getCookieFromResponse(
+  res: Response,
+  name: string
+): string | null {
+  const headers = res.headers as Headers & { getSetCookie?: () => string[] };
+  const list =
+    typeof headers.getSetCookie === "function"
+      ? headers.getSetCookie()
+      : [];
+  if (list.length === 0) {
+    const single = res.headers.get("Set-Cookie");
+    if (single) list.push(single);
+  }
+  for (const raw of list) {
+    const first = raw.split(";")[0];
+    const eq = first.indexOf("=");
+    if (eq < 0) continue;
+    if (first.slice(0, eq) === name) return first.slice(eq + 1);
+  }
+  return null;
+}
+
+export function fakeIdToken(sub: string): string {
+  const b64url = (obj: object) =>
+    btoa(JSON.stringify(obj))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  return `${b64url({ alg: "none", typ: "JWT" })}.${b64url({ sub })}.sig`;
+}

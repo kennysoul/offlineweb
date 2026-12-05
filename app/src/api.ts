@@ -3,6 +3,7 @@ export type SystemState = {
   passwordLoginEnabled: boolean;
   passkeyConfigured: boolean;
   pauthConfigured: boolean;
+  pauthClientConfigured: boolean;
 };
 
 export type ApiError = { error?: string; message?: string; [k: string]: unknown };

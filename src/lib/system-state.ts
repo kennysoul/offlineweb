@@ -4,7 +4,10 @@ export type SystemStateResponse = {
   state: "NEEDS_SETUP" | "ACTIVE";
   passwordLoginEnabled: boolean;
   passkeyConfigured: boolean;
+  /** True only after successful in-app pauth identity bind. */
   pauthConfigured: boolean;
+  /** OIDC client credentials saved (may be unbound / not yet enabled). */
+  pauthClientConfigured: boolean;
 };
 
 export async function isPasswordLoginEnabled(db: D1Database): Promise<boolean> {
@@ -21,10 +24,23 @@ export async function isPasskeyConfigured(db: D1Database): Promise<boolean> {
 }
 
 export async function isPauthConfigured(db: D1Database): Promise<boolean> {
-  // Only treat pauth as an alternate login when explicitly enabled.
-  // Issuer-only settings are not sufficient until real binding exists.
-  const enabled = await getSetting(db, "pauth_enabled");
-  return enabled === "true" || enabled === "1";
+  // Enabled only after successful bind callback — not merely on PUT config.
+  const [enabled, boundSub] = await Promise.all([
+    getSetting(db, "pauth_enabled"),
+    getSetting(db, "pauth_bound_sub"),
+  ]);
+  const enabledOk = enabled === "true" || enabled === "1";
+  return enabledOk && !!boundSub;
+}
+
+export async function hasPauthClientConfig(db: D1Database): Promise<boolean> {
+  const [issuer, clientId, secretEnc, redirectUri] = await Promise.all([
+    getSetting(db, "pauth_issuer"),
+    getSetting(db, "pauth_client_id"),
+    getSetting(db, "pauth_client_secret"),
+    getSetting(db, "pauth_redirect_uri"),
+  ]);
+  return !!(issuer && clientId && secretEnc && redirectUri);
 }
 
 export async function getSystemState(db: D1Database): Promise<SystemStateResponse> {
@@ -33,17 +49,23 @@ export async function getSystemState(db: D1Database): Promise<SystemStateRespons
     .first<{ n: number }>();
   const hasAdmin = (adminRow?.n ?? 0) > 0;
 
-  const [passwordLoginEnabled, passkeyConfigured, pauthConfigured] =
-    await Promise.all([
-      isPasswordLoginEnabled(db),
-      isPasskeyConfigured(db),
-      isPauthConfigured(db),
-    ]);
+  const [
+    passwordLoginEnabled,
+    passkeyConfigured,
+    pauthConfigured,
+    pauthClientConfigured,
+  ] = await Promise.all([
+    isPasswordLoginEnabled(db),
+    isPasskeyConfigured(db),
+    isPauthConfigured(db),
+    hasPauthClientConfig(db),
+  ]);
 
   return {
     state: hasAdmin ? "ACTIVE" : "NEEDS_SETUP",
     passwordLoginEnabled,
     passkeyConfigured,
     pauthConfigured,
+    pauthClientConfigured,
   };
 }
