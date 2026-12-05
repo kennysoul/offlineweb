@@ -78,11 +78,68 @@ describe("auth rules: setup, password login, session", () => {
     expect(body.pauthConfigured).toBe(false);
   });
 
+  it("second POST /api/setup returns 400 already_setup and state stays ACTIVE", async () => {
+    const e = testEnv();
+    const first = await setupAdmin(e, "admin", "correct-password-123");
+    expect(first.status).toBe(200);
+
+    const second = await setupAdmin(e, "other", "another-password-456");
+    expect(second.status).toBe(400);
+    const err = (await second.json()) as { error: string };
+    expect(err.error).toBe("already_setup");
+
+    const stateRes = await app.request("/api/system/state", {}, e);
+    const body = (await stateRes.json()) as { state: string };
+    expect(body.state).toBe("ACTIVE");
+
+    // Original admin still works; second username was not created
+    expect((await loginPassword(e, "admin", "correct-password-123")).status).toBe(
+      200
+    );
+    expect((await loginPassword(e, "other", "another-password-456")).status).toBe(
+      401
+    );
+  });
+
+  it("bare pauth_issuer does not count as pauthConfigured / alternate login", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "correct-password-123");
+    await setSetting(e.DB, "pauth_issuer", "https://auth.example.com");
+
+    const stateRes = await app.request("/api/system/state", {}, e);
+    const state = (await stateRes.json()) as { pauthConfigured: boolean };
+    expect(state.pauthConfigured).toBe(false);
+
+    const loginRes = await loginPassword(e, "admin", "correct-password-123");
+    const cookieVal = parseSetCookie(loginRes.headers.get("Set-Cookie"));
+    const res = await app.request(
+      "/admin/api/security/password-login",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `admin_session=${cookieVal}`,
+        },
+        body: JSON.stringify({ enabled: false }),
+      },
+      e
+    );
+    expect(res.status).toBe(400);
+  });
+
   it("password login with wrong password returns 401", async () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "correct-password-123");
 
     const res = await loginPassword(e, "admin", "wrong-password");
+    expect(res.status).toBe(401);
+  });
+
+  it("password login with unknown username returns 401", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "correct-password-123");
+
+    const res = await loginPassword(e, "nobody", "correct-password-123");
     expect(res.status).toBe(401);
   });
 

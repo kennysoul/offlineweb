@@ -21,11 +21,10 @@ export async function isPasskeyConfigured(db: D1Database): Promise<boolean> {
 }
 
 export async function isPauthConfigured(db: D1Database): Promise<boolean> {
-  // Passkey/pauth not implemented yet; honor settings keys if present later.
+  // Only treat pauth as an alternate login when explicitly enabled.
+  // Issuer-only settings are not sufficient until real binding exists.
   const enabled = await getSetting(db, "pauth_enabled");
-  if (enabled === "true" || enabled === "1") return true;
-  const issuer = await getSetting(db, "pauth_issuer");
-  return issuer !== null && issuer.length > 0;
+  return enabled === "true" || enabled === "1";
 }
 
 export async function getSystemState(db: D1Database): Promise<SystemStateResponse> {

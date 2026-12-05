@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { setCookie, getCookie, deleteCookie } from "hono/cookie";
 import type { Env } from "../env";
-import { verifyPassword } from "../lib/crypto";
+import { hashPassword, verifyPassword } from "../lib/crypto";
 import { setSetting } from "../lib/settings";
 import {
   ADMIN_SESSION_COOKIE,
@@ -17,6 +17,15 @@ import {
 import { requireAdmin, type AdminVariables } from "../middleware/admin-session";
 
 const adminAuth = new Hono<{ Bindings: Env; Variables: AdminVariables }>();
+
+let timingDummy: { hashB64: string; saltB64: string } | null = null;
+
+async function verifyAgainstTimingDummy(password: string): Promise<void> {
+  if (!timingDummy) {
+    timingDummy = await hashPassword("__timing_dummy__");
+  }
+  await verifyPassword(password, timingDummy.hashB64, timingDummy.saltB64);
+}
 
 adminAuth.post("/admin/api/login/password", async (c) => {
   if (!(await isPasswordLoginEnabled(c.env.DB))) {
@@ -43,6 +52,7 @@ adminAuth.post("/admin/api/login/password", async (c) => {
     .first<{ id: string; password_hash: string; password_salt: string }>();
 
   if (!admin) {
+    await verifyAgainstTimingDummy(password);
     return c.json({ error: "invalid_credentials" }, 401);
   }
 
@@ -65,7 +75,7 @@ adminAuth.post("/admin/api/logout", async (c) => {
   if (sessionId) {
     await deleteAdminSession(c.env, sessionId);
   }
-  deleteCookie(c, ADMIN_SESSION_COOKIE, { path: "/" });
+  deleteCookie(c, ADMIN_SESSION_COOKIE, sessionCookieOptions());
   return c.json({ ok: true });
 });
 
