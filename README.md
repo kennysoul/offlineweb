@@ -51,14 +51,11 @@ npm install
 
 ### 2. 配置本地环境变量
 
-复制环境配置文件并填入测试密钥（`.dev.vars` 已被 `.gitignore` 忽略）：
+本地开发使用仓库里的 `wrangler.jsonc`（占位 D1）+ `.dev.vars`。复制并填入测试密钥（`.dev.vars` 已被 `.gitignore` 忽略）：
 
 ```bash
 cp .dev.vars.example .dev.vars
-cp wrangler.local.jsonc.example wrangler.local.jsonc
 ```
-
-确保 `.dev.vars` 中包含加密密钥与 Origin：
 
 ```ini
 # 当前为 D1 不透明会话，SESSION_SECRET 可选/预留（签名 cookie 时再启用）
@@ -66,6 +63,8 @@ SESSION_SECRET=example-session-secret-at-least-32-chars-long
 TOKEN_ENC_KEY=example-token-encryption-key-32b
 ORIGIN=https://offline.example.com
 ```
+
+> `wrangler.local.jsonc` 仅用于**生产部署**（见下文），`npm run dev` 不会读取它。
 
 ### 3. 执行测试
 
@@ -78,7 +77,7 @@ npm test
 ### 4. 启动本地开发服务
 
 ```bash
-# 构建前端并启动本地开发 Worker
+# 构建前端并启动本地开发 Worker（默认读 wrangler.jsonc）
 npm run build
 npm run dev
 ```
@@ -95,13 +94,7 @@ npm run dev
 npx wrangler d1 create offlineweb-db
 ```
 
-执行后会输出类似如下信息：
-```text
-[[d1_databases]]
-binding = "DB"
-database_name = "offlineweb-db"
-database_id = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-```
+执行后会得到 `database_id`（UUID）。把它填进下一步的 `wrangler.local.jsonc` 即可（CLI 打印格式随 Wrangler 版本可能是 TOML 或 JSON，以输出中的 id 为准）。
 
 ### 第二步：配置个人部署文件 `wrangler.local.jsonc`
 
@@ -154,13 +147,13 @@ npx wrangler deploy --config wrangler.local.jsonc
 
 部署完成后，在浏览器访问你的域名：`https://offline.example.com`。
 
-1. **初始状态检测**：初次部署数据库为空，系统状态处于 `NEEDS_SETUP`，访问页面会自动进入 `/setup` 引导流程。
+1. **初始状态检测**：数据库尚无管理员时，系统状态为 `NEEDS_SETUP`，打开站点会**直接显示 Setup 引导页**（无需手动打开某个路径）。
 2. **创建管理员账号**：输入初始管理员用户名与安全密码（≥8 位，须同时包含大小写字母、数字与特殊字符）。系统使用强单向哈希（PBKDF2-SHA256 加盐）保存密码。
-3. **完成初始化**：创建成功后，系统状态转换为 `ACTIVE`，随后自动跳转至登录页。
+3. **完成初始化**：创建成功后，系统状态转换为 `ACTIVE`，随后进入登录页。
 
 ### 用 Wrangler 重置管理员密码
 
-忘记密码或无法登录时，可在本机用 D1 远程重置（需已配置 `wrangler.local.jsonc` 与 Cloudflare 登录）：
+忘记密码或无法登录时，可在本机用 D1 远程重置（需已配置 `wrangler.local.jsonc` 与 Cloudflare 登录；默认 `--remote`）：
 
 ```bash
 npm run reset-admin-password -- --password 'Your-NewPass1!'
@@ -173,10 +166,10 @@ npm run reset-admin-password -- --password 'Your-NewPass1!'
 
 ## 网盘账号凭证配置
 
-登录管理员后台后，前往 **「Cookie」** 页面：
+登录管理员后台后，前往主导航 **「凭证」** 页面：
 
 - **方式一：手动录入 Cookie**  
-  在文本框中粘贴已登录网盘网页版的有效 Cookie（包含 `UID`、`CID`、`SEID` 等关键字段），点击「保存」。
+  在文本框中粘贴已登录网盘网页版的有效 Cookie（至少含 `UID`、`CID`、`SEID` 等关键字段），点击「保存」。
 - **方式二：客户端扫码登录**  
   点击「扫码」，使用手机端网盘 App 扫描屏幕上的二维码并确认授权。Worker 会自动轮询并安全捕获 Cookie。
 - **凭证存储与安全**：保存的 Cookie 均经由 `TOKEN_ENC_KEY` AES-GCM 加密后存入 D1，后台支持随时重新校验或一键删除。
@@ -185,31 +178,31 @@ npm run reset-admin-password -- --password 'Your-NewPass1!'
 
 ## 管理员多认证体系与安全加固（可选）
 
-在管理端后台的 **「设置」** 页面中，可进一步提升管理入口的安全级别：
+管理端主导航 **「设置」** 实际包含两块：上方是**用户 / 账号列表**，下方是**全局 OIDC 客户端配置**。
 
 ### 1. 配置 Passkey（WebAuthn）
 
-- 点击「注册新的 Passkey」，输入设备或密钥备注名称。
-- 浏览器将调起系统生物识别或硬件安全密钥（如 Touch ID、Face ID、Windows Hello、YubiKey）。
-- 注册成功后，管理员在登录页可直接点击「Passkey 快速登录」进行免密身份验证。
+- 打开 **「设置」** → 在用户列表中找到管理员账号，点 **Passkey** 图标。
+- 输入备注名称并注册；浏览器会调起生物识别或硬件密钥（Touch ID、Face ID、Windows Hello、YubiKey 等）。
+- 注册成功后，登录页可使用 Passkey 登录。
 
 ### 2. 对接标准 OIDC 身份源
 
-offlineweb 支持任意兼容 [OpenID Connect Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html) 的 IdP（保存 Issuer 时会拉取 `/.well-known/openid-configuration` 解析授权/换票端点）：
+offlineweb 支持任意兼容 [OpenID Connect Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html) 的 IdP（保存 Issuer 时会拉取 `/.well-known/openid-configuration`）：
 
-- 在设置中填写：
-  - **Issuer**：例如 `https://auth.example.com`（须提供标准 Discovery 文档）
-  - **Client ID** / **Client Secret**：在 IdP 处申请（Secret 静态加密存储）
-  - **Redirect URI**：固定填写为 `https://offline.example.com/auth/callback`
-- 保存客户端配置后，须在已登录的管理会话中点击「绑定身份」：完成 OIDC 回调后本站会存储该 IdP `sub` 并启用登录。仅匹配已绑定 `sub` 的回调才会建立本站管理员 Session（不会把任意成功换票映射为管理员）。
-- 绑定成功后，登录页才会出现「使用 OIDC 登录」选项。
+1. 在 **「设置」** 下方的 **OIDC 设置** 中填写并保存：
+   - **Issuer**：例如 `https://auth.example.com`
+   - **Client ID** / **Client Secret**（Secret 静态加密存储）
+   - **Redirect URI**：一般为 `https://offline.example.com/auth/callback`
+2. 仍在用户列表中，点管理员账号的 **OIDC** 图标 → **绑定**（完成 IdP 回调后本站保存该 `sub`）。仅已绑定的 `sub` 可登录，不会把任意成功换票的账号映射成管理员。
+3. 绑定成功后，登录页才会出现 OIDC 登录入口。
 
 ### 3. 停用密码登录
 
-- 当系统已绑定 **至少一种** 非密码登录方式（Passkey 或 OIDC）时，管理员可以在设置中将「密码登录」开关切换为关闭状态。
-- 关闭后，登录界面将隐藏密码输入框并拒绝一切密码登录请求。
-- **防锁死保护**：若未绑定任何 Passkey 或 OIDC，系统强制禁止关闭密码登录。
-- Setup / 改密要求密码 ≥8 位，且须含大小写字母、数字与特殊字符。也可用 `npm run reset-admin-password` 经 Wrangler 重置。应用本身不做登录防爆破限流；若公网暴露，请在 Cloudflare 为 `/admin/api/login/*` 等路径配置 Rate Limiting。
+- 在用户列表里点账号的 Web / 密码相关控件；须已绑定 **至少一种** 非密码方式（Passkey 或 OIDC）后才能关闭密码登录。
+- 关闭后，登录页隐藏密码框并拒绝密码登录。
+- **防锁死**：未绑定 Passkey / OIDC 时无法关密码登录。
+- Setup / 改密要求密码 ≥8 位且含大小写、数字、特殊字符；也可用 `npm run reset-admin-password` 重置。应用本身不做登录防爆破限流；公网暴露时请在 Cloudflare 为 `/admin/api/login/*` 等路径配置 Rate Limiting。
 
 ---
 
@@ -217,8 +210,8 @@ offlineweb 支持任意兼容 [OpenID Connect Discovery](https://openid.net/spec
 
 ### 管理端创建 API 用户
 
-1. 进入管理端后台的 **「用户」** 页面。
-2. 点击「+」添加用户，输入用户名称，并可填入该用户专属的网盘目录 ID（`path_id`，即对应文件夹的 CID）；留空则使用网盘官方默认「云下载」目录。
+1. 打开主导航 **「设置」**（上方用户列表）。
+2. 点击「+」添加用户，输入用户名称，并可填入该用户专属的网盘目录 ID（`path_id` / CID）；留空则使用网盘默认「云下载」目录。
 3. 创建时会自动生成 API Token（可在编辑页查看、复制或重新生成；亦可设置初始密码与是否允许 Web 登录）。
 
 ### `/api/v1` 接口调用示例
