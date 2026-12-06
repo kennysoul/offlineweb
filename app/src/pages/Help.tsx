@@ -33,8 +33,8 @@ export default function HelpPage() {
             >
               Greasy Fork 安装
             </a>
-            （Tampermonkey / Stay；安装后在页内「ofd 设置」自行填写本站 URL 与 API
-            Token。为安全起见不提供已配置好的脚本下载）
+            （Tampermonkey / Stay；安装后用脚本菜单「ofd 设置」填写本站 URL 与 API
+            Token，未配置时才会出现页内配置入口。为安全起见不提供已配置好的脚本下载）
           </li>
           <li>
             AI 助手 Skill（脱敏模板）—{" "}

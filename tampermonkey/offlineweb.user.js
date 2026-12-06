@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ofd
 // @namespace    https://github.com/example/offlineweb
-// @version      1.0.6
+// @version      1.0.8
 // @description  自定义服务专用脚本
 // @author       offlineweb
 // @license      MIT
@@ -319,6 +319,7 @@ extract = function (html, url) {
       tokenInput.value = "";
       setStatus("已清除本地配置", "bad");
       showToast("已清除 Offlineweb 配置", "success");
+      ensureSettingsFab();
     });
     form.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -341,6 +342,7 @@ extract = function (html, url) {
       }
       GM_setValue(STORAGE_ORIGIN, origin);
       GM_setValue(STORAGE_TOKEN, token);
+      removeSettingsFab();
       setStatus("已保存", "ok");
       showToast("已保存 Offlineweb 配置", "success");
       setTimeout(closeSettingsPanel, 250);
@@ -364,8 +366,16 @@ extract = function (html, url) {
 
   const FAB_HOST_ID = "offlineweb-ofd-fab-host";
 
-  /** 页内浮动入口：Stay / iOS 往往看不到 GM 菜单，靠这个打开配置 */
+  function removeSettingsFab() {
+    document.getElementById(FAB_HOST_ID)?.remove();
+  }
+
+  /** 仅未配置时显示浮动入口（Stay 难找菜单）；已配置则不占页面 */
   function ensureSettingsFab() {
+    if (isConfigured()) {
+      removeSettingsFab();
+      return;
+    }
     if (document.getElementById(FAB_HOST_ID)) return;
 
     const host = document.createElement("div");
@@ -385,13 +395,10 @@ extract = function (html, url) {
           font-weight: 700;
           letter-spacing: 0.02em;
           color: #fff;
-          background: #0078d7;
+          background: #c2410c;
           box-shadow: 0 6px 18px rgba(0,0,0,.28);
           cursor: pointer;
           -webkit-tap-highlight-color: transparent;
-        }
-        button.warn {
-          background: #c2410c;
           animation: pulse 1.6s ease-in-out infinite;
         }
         @keyframes pulse {
@@ -399,29 +406,14 @@ extract = function (html, url) {
           50% { transform: scale(1.04); }
         }
       </style>
-      <button type="button" title="ofd 设置">ofd 设置</button>
+      <button type="button" title="ofd 配置">ofd 配置</button>
     `;
     const btn = shadow.querySelector("button");
-    function refresh() {
-      if (isConfigured()) {
-        btn.classList.remove("warn");
-        btn.textContent = "ofd 设置";
-      } else {
-        btn.classList.add("warn");
-        btn.textContent = "ofd 配置";
-      }
-    }
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
       openSettingsPanel();
     });
-    refresh();
-    // 保存配置后刷新外观
-    const mo = new MutationObserver(() => {
-      if (!document.getElementById(SETTINGS_HOST_ID)) refresh();
-    });
-    mo.observe(document.documentElement, { childList: true, subtree: true });
     document.documentElement.appendChild(host);
   }
 
@@ -893,7 +885,7 @@ extract = function (html, url) {
     const button = document.createElement("a");
     button.href = "#";
     button.className = BTN_CLASS;
-    button.title = "提交到 Offlineweb";
+    button.title = "点击提交 · 长按打开 ofd 设置";
     if (key) button.setAttribute(BTN_KEY_ATTR, key);
 
     const configured = isConfigured();
@@ -910,7 +902,36 @@ extract = function (html, url) {
     button.dataset.linkType = ruleType || "default";
     button.dataset.url = url;
 
+    // 长按打开设置（已配置后无常驻 FAB，改设置靠这个 / 油猴菜单）
+    let pressTimer = null;
+    let longPressed = false;
+    const clearPress = () => {
+      if (pressTimer) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+    };
+    button.addEventListener("pointerdown", (e) => {
+      if (e.button != null && e.button !== 0) return;
+      longPressed = false;
+      clearPress();
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        longPressed = true;
+        openSettingsPanel();
+        showToast("已打开 ofd 设置", "success");
+      }, 550);
+    });
+    button.addEventListener("pointerup", clearPress);
+    button.addEventListener("pointerleave", clearPress);
+    button.addEventListener("pointercancel", clearPress);
     button.addEventListener("click", (e) => {
+      if (longPressed) {
+        e.preventDefault();
+        e.stopPropagation();
+        longPressed = false;
+        return;
+      }
       void handleButtonClick(e, url, ruleType);
     });
     return button;
