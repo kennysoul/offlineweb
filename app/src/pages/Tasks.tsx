@@ -103,24 +103,18 @@ export default function TasksPage({
   const [tasks, setTasks] = useState<Task[]>([]);
   const [total, setTotal] = useState(0);
   const [filter, setFilter] = useState<(typeof STATUS_TABS)[number]["key"]>("all");
-  const [page, setPage] = useState(1);
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(
-    async (
-      nextPage = page,
-      nextFilter: (typeof STATUS_TABS)[number]["key"] = filter
-    ) => {
+    async (nextFilter: (typeof STATUS_TABS)[number]["key"] = filter) => {
       setBusy(true);
       setError("");
       try {
         const tab =
           STATUS_TABS.find((t) => t.key === nextFilter) ?? STATUS_TABS[0];
         const qs = new URLSearchParams({
-          page: String(nextPage),
-          limit: "50",
           status: String(tab.apiStatus),
         });
         const data = await api<{ tasks: Task[]; total: number }>(
@@ -132,7 +126,9 @@ export default function TasksPage({
             ? list
             : list.filter((t) => normalizeTaskStatus(t).key === nextFilter);
         setTasks(filtered);
-        setTotal(data.total ?? filtered.length);
+        setTotal(
+          nextFilter === "all" ? (data.total ?? filtered.length) : filtered.length
+        );
         onCookieValidityChange?.("ok");
       } catch (err) {
         setError(errMsg(err));
@@ -141,7 +137,7 @@ export default function TasksPage({
         setBusy(false);
       }
     },
-    [filter, onCookieValidityChange, page]
+    [filter, onCookieValidityChange]
   );
   useEffect(() => {
     void load();
@@ -150,11 +146,10 @@ export default function TasksPage({
 
   function refreshAfterSubmit() {
     setFilter("all");
-    setPage(1);
-    void load(1, "all");
+    void load("all");
     // 115 status often settles a moment after add_task_url returns ok.
-    window.setTimeout(() => void load(1, "all"), 1500);
-    window.setTimeout(() => void load(1, "all"), 4000);
+    window.setTimeout(() => void load("all"), 1500);
+    window.setTimeout(() => void load("all"), 4000);
   }
 
   async function retry(hash: string) {
@@ -192,7 +187,11 @@ export default function TasksPage({
   }
 
   async function clearAll() {
-    if (!window.confirm("确认清空任务列表？")) return;
+    const confirmMsg =
+      role === "admin"
+        ? "确认清空账号下全部「已完成」离线任务？"
+        : "确认清空属于自己的「已完成」任务？（不影响其他用户）";
+    if (!window.confirm(confirmMsg)) return;
     setBusy(true);
     setError("");
     setMsg("");
@@ -201,7 +200,7 @@ export default function TasksPage({
         method: "POST",
         body: JSON.stringify({ flag: 0 }),
       });
-      setMsg("已清空");
+      setMsg(role === "admin" ? "已清空已完成任务" : "已清空自己的已完成任务");
       await load();
     } catch (err) {
       setError(errMsg(err));
@@ -219,54 +218,48 @@ export default function TasksPage({
 
       <section className="panel tasks-list-panel">
         <div className="panel-head tasks-list-head">
-          <div>
-            <h2>任务列表</h2>
-            <p className="muted tasks-meta">
-              共 {total} 条 · 第 {page} 页
-            </p>
+          <div className="tasks-list-title">
+            <h2>
+              任务列表
+              <span className="tasks-count">{total}</span>
+            </h2>
+            <div className="status-tabs" role="tablist" aria-label="状态过滤">
+              {STATUS_TABS.map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={filter === tab.key}
+                  className={filter === tab.key ? "active" : undefined}
+                  disabled={busy}
+                  onClick={() => {
+                    setFilter(tab.key);
+                    void load(tab.key);
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="toolbar-actions">
             <button
               type="button"
+              className="btn-compact"
               disabled={busy}
-              onClick={() => {
-                setPage(1);
-                void load(1, filter);
-              }}
+              onClick={() => void load(filter)}
             >
               刷新
             </button>
-            {role === "admin" ? (
-              <button
-                type="button"
-                className="danger"
-                disabled={busy}
-                onClick={() => void clearAll()}
-              >
-                清空
-              </button>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="status-tabs" role="tablist" aria-label="状态过滤">
-          {STATUS_TABS.map((tab) => (
             <button
-              key={tab.key}
               type="button"
-              role="tab"
-              aria-selected={filter === tab.key}
-              className={filter === tab.key ? "active" : undefined}
+              className="danger btn-compact"
               disabled={busy}
-              onClick={() => {
-                setFilter(tab.key);
-                setPage(1);
-                void load(1, tab.key);
-              }}
+              onClick={() => void clearAll()}
             >
-              {tab.label}
+              清空
             </button>
-          ))}
+          </div>
         </div>
 
         {tasks.length === 0 ? (
@@ -278,7 +271,6 @@ export default function TasksPage({
                 <tr>
                   <th>名称</th>
                   <th>状态</th>
-                  <th>Hash</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -302,13 +294,10 @@ export default function TasksPage({
                         </span>
                       </td>
                       <td>
-                        <code>{hash ? `${hash.slice(0, 10)}…` : "—"}</code>
-                      </td>
-                      <td>
                         <div className="row">
                           <button
                             type="button"
-                            className="secondary"
+                            className="secondary btn-compact"
                             disabled={busy || !hash}
                             onClick={() => void retry(hash)}
                           >
@@ -316,7 +305,7 @@ export default function TasksPage({
                           </button>
                           <button
                             type="button"
-                            className="danger"
+                            className="danger btn-compact"
                             disabled={busy || !hash}
                             onClick={() => void remove(hash)}
                           >
@@ -331,33 +320,6 @@ export default function TasksPage({
             </table>
           </div>
         )}
-
-        <div className="row tasks-pager">
-          <button
-            type="button"
-            className="secondary"
-            disabled={busy || page <= 1}
-            onClick={() => {
-              const p = page - 1;
-              setPage(p);
-              void load(p, filter);
-            }}
-          >
-            上一页
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            disabled={busy || tasks.length === 0}
-            onClick={() => {
-              const p = page + 1;
-              setPage(p);
-              void load(p, filter);
-            }}
-          >
-            下一页
-          </button>
-        </div>
       </section>
 
       {msg ? <div className="msg ok">{msg}</div> : null}

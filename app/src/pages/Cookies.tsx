@@ -212,18 +212,18 @@ export default function CookiesPage({ onValidityChange }: Props) {
             <div className="row">
               <button
                 type="button"
-                className="secondary"
+                className="secondary btn-compact"
                 disabled={busy}
                 onClick={() => void verify()}
               >
                 验证
               </button>
-              <button type="submit" disabled={busy}>
+              <button type="submit" className="btn-compact" disabled={busy}>
                 保存
               </button>
               <button
                 type="button"
-                className="danger"
+                className="danger btn-compact"
                 disabled={busy}
                 onClick={() => void clearCookies()}
               >
@@ -250,6 +250,7 @@ export default function CookiesPage({ onValidityChange }: Props) {
           <div className="row">
             <button
               type="button"
+              className="btn-compact"
               disabled={busy}
               onClick={() => applyQuickUpdate()}
             >
@@ -257,7 +258,7 @@ export default function CookiesPage({ onValidityChange }: Props) {
             </button>
             <button
               type="button"
-              className="secondary"
+              className="secondary btn-compact"
               disabled={busy}
               onClick={() => void startQr()}
             >

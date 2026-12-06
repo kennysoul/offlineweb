@@ -24,9 +24,11 @@ import {
   beginOidcLogin,
   clearOidcConfig,
   completeOidcCallback,
+  getOidcAdminConfig,
   OIDC_ATTEMPT_COOKIE,
   oidcAttemptCookieOptions,
   saveOidcConfig,
+  unbindAdminOidc,
 } from "../services/oidc";
 
 const adminAuth = new Hono<{ Bindings: Env; Variables: AdminVariables }>();
@@ -224,6 +226,11 @@ adminAuth.post("/admin/api/security/password", requireAdmin, async (c) => {
   return c.json({ ok: true });
 });
 
+adminAuth.get("/admin/api/security/oidc", requireAdmin, async (c) => {
+  const cfg = await getOidcAdminConfig(c.env);
+  return c.json({ ok: true, ...cfg });
+});
+
 adminAuth.put("/admin/api/security/oidc", requireAdmin, async (c) => {
   let body: {
     issuer?: string;
@@ -241,7 +248,7 @@ adminAuth.put("/admin/api/security/oidc", requireAdmin, async (c) => {
   const clientId = body.clientId?.trim() ?? "";
   const clientSecret = body.clientSecret ?? "";
   const redirectUri = body.redirectUri?.trim() ?? "";
-  if (!issuer || !clientId || !clientSecret || !redirectUri) {
+  if (!issuer || !clientId || !redirectUri) {
     return c.json({ error: "issuer_client_redirect_required" }, 400);
   }
 
@@ -262,6 +269,7 @@ adminAuth.put("/admin/api/security/oidc", requireAdmin, async (c) => {
   return c.json({ ok: true, enabled: false });
 });
 
+/** Reset global OIDC client config (and any admin bind). */
 adminAuth.delete("/admin/api/security/oidc", requireAdmin, async (c) => {
   const result = await clearOidcConfig(c.env.DB);
   if (result === "cannot_remove_last_login_method") {
@@ -286,6 +294,18 @@ adminAuth.get("/admin/api/security/oidc/bind", requireAdmin, async (c) => {
     oidcAttemptCookieOptions()
   );
   return c.redirect(result.url, 302);
+});
+
+/** Unbind admin IdP identity only (keep global client credentials). */
+adminAuth.delete("/admin/api/security/oidc/bind", requireAdmin, async (c) => {
+  const result = await unbindAdminOidc(c.env.DB);
+  if (result === "cannot_remove_last_login_method") {
+    return c.json({ error: "cannot_remove_last_login_method" }, 400);
+  }
+  if (result === "not_bound") {
+    return c.json({ error: "oidc_not_bound" }, 400);
+  }
+  return c.json({ ok: true });
 });
 
 adminAuth.get("/admin/api/login/oidc/start", async (c) => {

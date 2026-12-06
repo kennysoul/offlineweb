@@ -52,7 +52,7 @@ export default function Setup({ onDone }: Props) {
           />
         </label>
         {error ? <div className="msg error">{error}</div> : null}
-        <button type="submit" disabled={busy}>
+        <button type="submit" className="btn-compact" disabled={busy}>
           {busy ? "提交中…" : "完成 Setup"}
         </button>
       </form>

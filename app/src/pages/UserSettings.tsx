@@ -142,6 +142,23 @@ export default function UserSettings({ onChanged }: Props) {
     }
   }
 
+  async function unbindOidc() {
+    if (!window.confirm("确认解绑 OIDC 身份？")) return;
+    setBusy(true);
+    setError("");
+    setMsg("");
+    try {
+      await api("/user/api/oidc", { method: "DELETE" });
+      setMsg("已解绑 OIDC");
+      await load();
+      onChanged?.();
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function registerPasskey(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -273,6 +290,15 @@ export default function UserSettings({ onChanged }: Props) {
               type="button"
               className="secondary btn-compact"
               disabled={busy || !token}
+              onClick={() => void downloadFilledSkill()}
+              title="下载已填入当前网址与 Token 的 AI Skill"
+            >
+              下载 Skill
+            </button>
+            <button
+              type="button"
+              className="secondary btn-compact"
+              disabled={busy || !token}
               onClick={() => void copyToken()}
             >
               复制
@@ -284,15 +310,6 @@ export default function UserSettings({ onChanged }: Props) {
               onClick={() => void generateToken()}
             >
               {token ? "重新生成" : "生成"}
-            </button>
-            <button
-              type="button"
-              className="secondary btn-compact"
-              disabled={busy || !token}
-              onClick={() => void downloadFilledSkill()}
-              title="下载已填入当前网址与 Token 的 AI Skill"
-            >
-              下载 Skill
             </button>
           </div>
           <p className="muted hint-tight">
@@ -332,7 +349,7 @@ export default function UserSettings({ onChanged }: Props) {
                     <td>
                       <button
                         type="button"
-                        className="danger"
+                        className="danger btn-compact"
                         disabled={busy}
                         onClick={() => void deletePasskey(pk.id)}
                       >
@@ -352,16 +369,26 @@ export default function UserSettings({ onChanged }: Props) {
             ? "已绑定 IdP，可用 OIDC 登录"
             : "未绑定 · 管理员配置 OIDC 后可在此绑定"}
         </p>
-        <button
-          type="button"
-          className="secondary btn-compact"
-          disabled={busy}
-          onClick={() => {
-            window.location.href = "/user/api/oidc/bind";
-          }}
-        >
-          {me.oidc_bound ? "重新绑定 OIDC" : "绑定 OIDC"}
-        </button>
+        <div className="row">
+          <button
+            type="button"
+            className="btn-compact"
+            disabled={busy}
+            onClick={() => {
+              window.location.href = "/user/api/oidc/bind";
+            }}
+          >
+            {me.oidc_bound ? "重新绑定" : "绑定 OIDC"}
+          </button>
+          <button
+            type="button"
+            className="secondary btn-compact"
+            disabled={busy || !me.oidc_bound}
+            onClick={() => void unbindOidc()}
+          >
+            解绑
+          </button>
+        </div>
       </section>
 
       {msg ? <div className="msg ok">{msg}</div> : null}

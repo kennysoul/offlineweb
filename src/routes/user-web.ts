@@ -20,6 +20,7 @@ import {
   beginOidcBind,
   OIDC_ATTEMPT_COOKIE,
   oidcAttemptCookieOptions,
+  unbindUserOidc,
 } from "../services/oidc";
 import { isOidcConfigured } from "../lib/system-state";
 import {
@@ -225,6 +226,16 @@ userWeb.get("/user/api/oidc/bind", requireUser, async (c) => {
     oidcAttemptCookieOptions()
   );
   return c.redirect(result.url, 302);
+});
+
+userWeb.delete("/user/api/oidc", requireUser, async (c) => {
+  const result = await unbindUserOidc(c.env.DB, c.get("userId"));
+  if (result === "not_found") return c.json({ error: "not_found" }, 404);
+  if (result === "not_bound") return c.json({ error: "oidc_not_bound" }, 400);
+  if (result === "cannot_remove_last_login_method") {
+    return c.json({ error: "cannot_remove_last_login_method" }, 400);
+  }
+  return c.json({ ok: true });
 });
 
 export default userWeb;

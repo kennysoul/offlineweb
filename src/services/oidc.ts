@@ -157,22 +157,73 @@ export async function discoverOidcEndpoints(
   return endpoints;
 }
 
+/**
+ * Admin settings form payload. Returns decrypted clientSecret so the UI can
+ * mask/reveal like a normal secret field (admin session required at the route).
+ */
+export async function getOidcAdminConfig(env: Env): Promise<{
+  configured: boolean;
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  hasClientSecret: boolean;
+}> {
+  const [issuer, clientId, secretEnc, redirectUri] = await Promise.all([
+    getSettingMigrated(env.DB, SETTING_ISSUER),
+    getSettingMigrated(env.DB, SETTING_CLIENT_ID),
+    getSettingMigrated(env.DB, SETTING_CLIENT_SECRET),
+    getSettingMigrated(env.DB, SETTING_REDIRECT_URI),
+  ]);
+  let clientSecret = "";
+  if (secretEnc) {
+    try {
+      clientSecret = await decryptAesGcm(env.TOKEN_ENC_KEY, secretEnc);
+    } catch {
+      clientSecret = "";
+    }
+  }
+  return {
+    configured: !!(issuer && clientId && secretEnc && redirectUri),
+    issuer: issuer ?? "",
+    clientId: clientId ?? "",
+    clientSecret,
+    redirectUri: redirectUri ?? "",
+    hasClientSecret: !!clientSecret,
+  };
+}
+
 export async function saveOidcConfig(
   env: Env,
   input: OidcConfigInput
 ): Promise<void> {
   const issuer = normalizeIssuer(input.issuer.trim());
   const clientId = input.clientId.trim();
-  const clientSecret = input.clientSecret;
   const redirectUri = input.redirectUri.trim();
-  if (!issuer || !clientId || !clientSecret || !redirectUri) {
+  const incomingSecret = input.clientSecret;
+  if (!issuer || !clientId || !redirectUri) {
+    throw new Error("incomplete_oidc_config");
+  }
+
+  const existingSecretEnc = await getSettingMigrated(
+    env.DB,
+    SETTING_CLIENT_SECRET
+  );
+  const clientSecret = incomingSecret.trim()
+    ? incomingSecret
+    : existingSecretEnc
+      ? await decryptAesGcm(env.TOKEN_ENC_KEY, existingSecretEnc)
+      : "";
+  if (!clientSecret) {
     throw new Error("incomplete_oidc_config");
   }
 
   // Validate standard discovery before persisting.
   await discoverOidcEndpoints(issuer);
 
-  const secretEnc = await encryptAesGcm(env.TOKEN_ENC_KEY, clientSecret);
+  const secretEnc = incomingSecret.trim()
+    ? await encryptAesGcm(env.TOKEN_ENC_KEY, clientSecret)
+    : existingSecretEnc!;
   await setSetting(env.DB, SETTING_ISSUER, issuer);
   await setSetting(env.DB, SETTING_CLIENT_ID, clientId);
   await setSetting(env.DB, SETTING_CLIENT_SECRET, secretEnc);
@@ -246,6 +297,65 @@ export async function clearOidcConfig(
     await deleteSetting(db, key);
     await deleteSetting(db, LEGACY_PREFIX + key.slice("oidc_".length));
   }
+  return "ok";
+}
+
+/** Clear admin IdP binding only; keep global client credentials. */
+export async function unbindAdminOidc(
+  db: D1Database
+): Promise<"ok" | "cannot_remove_last_login_method" | "not_bound"> {
+  if (!(await isOidcConfigured(db))) {
+    return "not_bound";
+  }
+  const [passwordEnabled, passkeyConfigured] = await Promise.all([
+    isPasswordLoginEnabled(db),
+    isPasskeyConfigured(db),
+  ]);
+  if (!passwordEnabled && !passkeyConfigured) {
+    return "cannot_remove_last_login_method";
+  }
+  for (const key of [SETTING_ENABLED, SETTING_BOUND_SUB, SETTING_BOUND_ADMIN_ID]) {
+    await deleteSetting(db, key);
+    await deleteSetting(db, LEGACY_PREFIX + key.slice("oidc_".length));
+  }
+  return "ok";
+}
+
+/** Clear a web user's IdP binding (oidc_sub). */
+export async function unbindUserOidc(
+  db: D1Database,
+  userId: string
+): Promise<"ok" | "cannot_remove_last_login_method" | "not_bound" | "not_found"> {
+  const row = await db
+    .prepare(
+      `SELECT oidc_sub, password_login_enabled, password_hash FROM api_users WHERE id = ?1`
+    )
+    .bind(userId)
+    .first<{
+      oidc_sub: string | null;
+      password_login_enabled: number | null;
+      password_hash: string | null;
+    }>();
+  if (!row) return "not_found";
+  if (!row.oidc_sub) return "not_bound";
+
+  const passwordOn =
+    (row.password_login_enabled ?? 1) === 1 && Boolean(row.password_hash);
+  const pk = await db
+    .prepare(`SELECT COUNT(*) AS n FROM user_passkeys WHERE user_id = ?1`)
+    .bind(userId)
+    .first<{ n: number }>();
+  const hasPasskey = (pk?.n ?? 0) > 0;
+  if (!passwordOn && !hasPasskey) {
+    return "cannot_remove_last_login_method";
+  }
+
+  await db
+    .prepare(
+      `UPDATE api_users SET oidc_sub = NULL, updated_at = ?1 WHERE id = ?2`
+    )
+    .bind(Math.floor(Date.now() / 1000), userId)
+    .run();
   return "ok";
 }
 

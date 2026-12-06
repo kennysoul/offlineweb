@@ -15,9 +15,7 @@ type Props = {
 };
 
 function pathLabel(u: ApiUser): string {
-  const alias = (u.path_alias || "").trim();
-  const path = u.path_id || "云下载";
-  return `${alias || u.name}（${path}）`;
+  return (u.path_alias || "").trim() || u.name;
 }
 
 export default function SubmitPage({ role = "admin", onSubmitted }: Props) {
@@ -163,19 +161,19 @@ export default function SubmitPage({ role = "admin", onSubmitted }: Props) {
               </select>
             </div>
           ) : (
-            <p className="muted">下载路径：按账号绑定目录强制写入</p>
+            <p className="muted">下载路径：账号绑定 CID（可另加二级路径见 API）</p>
           )}
 
           <div className="submit-actions">
             <button
               type="button"
-              className="secondary"
+              className="secondary btn-compact"
               disabled={busy}
               onClick={() => torrentInputRef.current?.click()}
             >
               上传种子
             </button>
-            <button type="submit" disabled={busy}>
+            <button type="submit" className="btn-compact" disabled={busy}>
               发到云下载
             </button>
           </div>

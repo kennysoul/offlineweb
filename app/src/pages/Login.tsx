@@ -61,7 +61,12 @@ export default function Login({ state, onDone }: Props) {
       <p className="muted">离线任务管理</p>
       <div className="stack">
         {hasPasskey ? (
-          <button type="button" disabled={busy} onClick={() => void loginPasskey()}>
+          <button
+            type="button"
+            className="btn-compact"
+            disabled={busy}
+            onClick={() => void loginPasskey()}
+          >
             使用 Passkey 登录
           </button>
         ) : null}
@@ -69,7 +74,7 @@ export default function Login({ state, onDone }: Props) {
         {hasOidc ? (
           <button
             type="button"
-            className="secondary"
+            className="secondary btn-compact"
             disabled={busy}
             onClick={() => {
               window.location.href = "/admin/api/login/oidc/start";
@@ -112,7 +117,7 @@ export default function Login({ state, onDone }: Props) {
                 required
               />
             </label>
-            <button type="submit" disabled={busy}>
+            <button type="submit" className="btn-compact" disabled={busy}>
               密码登录
             </button>
           </form>

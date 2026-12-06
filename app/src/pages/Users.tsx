@@ -1,7 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, errMsg, type SystemState } from "../api";
+import { EditIcon } from "../components/AuthIcons";
+import UserAuthBar from "../components/UserAuthBar";
+import {
+  buildFilledOfflineSkillMd,
+  downloadTextFile,
+} from "../lib/offline-skill";
 import { replaceRoute, type UsersSub } from "../route";
-import AdminAccount from "./AdminAccount";
 
 type User = {
   id: string;
@@ -11,7 +16,10 @@ type User = {
   path_alias: string;
   enabled: boolean;
   web_login_enabled: boolean;
+  password_login_enabled: boolean;
   has_password: boolean;
+  passkey_count: number;
+  oidc_bound: boolean;
   created_at: number;
   updated_at: number;
 };
@@ -41,6 +49,7 @@ export default function UsersPage({
   const [pathAlias, setPathAlias] = useState("");
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
+  const [showEditPassword, setShowEditPassword] = useState(false);
   const [webLogin, setWebLogin] = useState(false);
   const [token, setToken] = useState("");
   const [msg, setMsg] = useState("");
@@ -49,8 +58,9 @@ export default function UsersPage({
 
   async function load() {
     const data = await api<{ users: User[] }>("/admin/api/users");
-    setUsers(data.users ?? []);
-    return data.users ?? [];
+    const list = data.users ?? [];
+    setUsers(list);
+    return list;
   }
 
   function clearFlash() {
@@ -75,6 +85,7 @@ export default function UsersPage({
     setPathAlias(user.path_alias || "");
     setPassword("");
     setPassword2("");
+    setShowEditPassword(false);
     setWebLogin(Boolean(user.web_login_enabled));
     setToken("");
     setView({ mode: "edit", user });
@@ -92,6 +103,15 @@ export default function UsersPage({
       }
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function refreshUsersKeepEdit() {
+    const list = await load();
+    onStateChange();
+    if (view.mode === "edit") {
+      const updated = list.find((u) => u.id === view.user.id);
+      if (updated) setView({ mode: "edit", user: updated });
     }
   }
 
@@ -164,10 +184,13 @@ export default function UsersPage({
         web_login_enabled: webLogin,
       };
       if (webLogin && password) body.password = password;
-      const created = await api<{ id: string; token: string }>("/admin/api/users", {
-        method: "POST",
-        body: JSON.stringify(body),
-      });
+      const created = await api<{ id: string; token: string }>(
+        "/admin/api/users",
+        {
+          method: "POST",
+          body: JSON.stringify(body),
+        }
+      );
       setToken(created.token);
       setMsg("用户已创建");
       await load();
@@ -183,55 +206,28 @@ export default function UsersPage({
     e.preventDefault();
     if (view.mode !== "edit") return;
     const editingId = view.user.id;
+    const nextPassword = password.trim();
     setBusy(true);
     clearFlash();
     try {
-      const body: Record<string, unknown> = {
-        name,
-        path_id: pathId,
-        path_alias: pathAlias,
-      };
-      if (view.user.role === "user") {
-        body.web_login_enabled = webLogin;
-      }
       await api(`/admin/api/users/${editingId}`, {
         method: "PATCH",
-        body: JSON.stringify(body),
+        body: JSON.stringify({
+          name,
+          path_id: pathId,
+          path_alias: pathAlias,
+        }),
       });
-      setMsg("已保存");
-      const list = await load();
-      const updated = list.find((u) => u.id === editingId);
-      if (updated) setView({ mode: "edit", user: updated });
-      onStateChange();
-    } catch (err) {
-      setError(errMsg(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function resetPassword(e: FormEvent) {
-    e.preventDefault();
-    if (view.mode !== "edit" || view.user.role !== "user") return;
-    if (!password) {
-      setError("请填写新密码");
-      return;
-    }
-    if (password !== password2) {
-      setError("两次输入的密码不一致");
-      return;
-    }
-    setBusy(true);
-    clearFlash();
-    try {
-      await api(`/admin/api/users/${view.user.id}/password`, {
-        method: "POST",
-        body: JSON.stringify({ password }),
-      });
-      setPassword("");
-      setPassword2("");
-      setMsg("密码已重置");
-      await load();
+      if (nextPassword) {
+        await api(`/admin/api/users/${editingId}/password`, {
+          method: "POST",
+          body: JSON.stringify({ password: nextPassword }),
+        });
+        setPassword("");
+        setShowEditPassword(false);
+      }
+      setMsg(nextPassword ? "已保存（含新密码）" : "已保存");
+      await refreshUsersKeepEdit();
     } catch (err) {
       setError(errMsg(err));
     } finally {
@@ -248,8 +244,8 @@ export default function UsersPage({
         method: "PATCH",
         body: JSON.stringify({ enabled: !user.enabled }),
       });
-      await load();
       setMsg(user.enabled ? "已停用" : "已启用");
+      await refreshUsersKeepEdit();
     } catch (err) {
       setError(errMsg(err));
     } finally {
@@ -302,27 +298,36 @@ export default function UsersPage({
     }
   }
 
+  function downloadFilledSkill() {
+    if (!token) {
+      setError("尚未生成 API Token");
+      return;
+    }
+    clearFlash();
+    const md = buildFilledOfflineSkillMd({
+      origin: window.location.origin,
+      token,
+    });
+    downloadTextFile("offline-task-SKILL.md", md);
+    setMsg("已下载完整 Skill（含网址与 Token，请勿外传）");
+  }
+
   const passwordHints = (
-    <p className="muted">
+    <p className="muted hint-tight">
       密码 ≥8 位，须含大小写字母、数字与特殊字符。仅开通 Web 登录的用户需要密码。
     </p>
   );
 
-  function roleLabel(u: User): string {
-    return u.role === "admin" ? "管理员" : "普通";
-  }
-
   function UserBadges({ u }: { u: User }) {
     return (
       <div className="user-badges">
-        <span className={`badge ${u.role === "admin" ? "badge-admin" : "badge-user"}`}>
-          {roleLabel(u)}
+        <span
+          className={`badge ${u.role === "admin" ? "badge-admin" : "badge-user"}`}
+        >
+          {u.role === "admin" ? "管理员" : "普通"}
         </span>
         <span className={`badge ${u.enabled ? "badge-ok" : "badge-off"}`}>
           {u.enabled ? "启用" : "停用"}
-        </span>
-        <span className={`badge ${u.web_login_enabled ? "badge-web" : "badge-muted"}`}>
-          {u.web_login_enabled ? "Web" : "无 Web"}
         </span>
       </div>
     );
@@ -343,7 +348,10 @@ export default function UsersPage({
               返回
             </button>
           </div>
-          <form className="stack stack-tight form-narrow" onSubmit={(e) => void createUser(e)}>
+          <form
+            className="stack stack-tight form-narrow"
+            onSubmit={(e) => void createUser(e)}
+          >
             <label>
               用户名
               <input
@@ -403,9 +411,11 @@ export default function UsersPage({
                 {passwordHints}
               </>
             ) : (
-              <p className="muted">未开 Web 登录：仅 API Token，无需密码。</p>
+              <p className="muted hint-tight">
+                未开 Web 登录：仅 API Token，无需密码。
+              </p>
             )}
-            <button type="submit" disabled={busy}>
+            <button type="submit" className="btn-compact" disabled={busy}>
               创建
             </button>
           </form>
@@ -418,10 +428,6 @@ export default function UsersPage({
 
   if (view.mode === "edit") {
     const u = view.user;
-    const isAdmin = u.role === "admin";
-    // Use form state so enabling Web shows password UI before/after save.
-    const showWebSecurity = isAdmin || webLogin;
-
     return (
       <div className="stack users-page">
         <section className="panel panel-compact">
@@ -439,127 +445,178 @@ export default function UsersPage({
               返回
             </button>
           </div>
-          <form className="stack stack-tight form-narrow" onSubmit={(e) => void saveEdit(e)}>
-            <label>
-              用户名
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-              />
-            </label>
-            <label>
-              path_id（CID，可选）
-              <input
-                value={pathId}
-                onChange={(e) => setPathId(e.target.value)}
-                placeholder="留空 = 默认「云下载」"
-              />
-            </label>
-            <label>
-              别名（可选）
-              <input
-                value={pathAlias}
-                onChange={(e) => setPathAlias(e.target.value)}
-                placeholder="任务页下拉显示名"
-              />
-            </label>
-            {!isAdmin ? (
-              <label className="check-row check-row-tight">
-                <input
-                  type="checkbox"
-                  checked={webLogin}
-                  onChange={(e) => setWebLogin(e.target.checked)}
-                />
-                <span>允许 Web 登录</span>
-              </label>
-            ) : (
-              <p className="muted hint-tight">管理员始终可 Web 登录</p>
-            )}
-            <div className="row">
-              <button type="submit" className="btn-compact" disabled={busy}>
-                保存
-              </button>
-              {!isAdmin ? (
+
+          <div className="user-edit-sections">
+            <div className="user-edit-block">
+              <h3 className="user-edit-block-title">账号 / CID</h3>
+              <form
+                className="stack stack-tight"
+                onSubmit={(e) => void saveEdit(e)}
+              >
+                <div className="user-edit-fields">
+                  <label>
+                    用户名
+                    <input
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      required
+                    />
+                  </label>
+                  <label>
+                    新密码（留空不改）
+                    <div className="secret-input-wrap">
+                      <input
+                        name="user_new_password"
+                        type={showEditPassword ? "text" : "password"}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="输入新密码后随保存一并更新"
+                        autoComplete="new-password"
+                        data-1p-ignore
+                        data-lpignore="true"
+                        data-bwignore
+                        spellCheck={false}
+                      />
+                      <button
+                        type="button"
+                        className="secret-toggle"
+                        aria-label={
+                          showEditPassword ? "隐藏密码" : "显示密码"
+                        }
+                        title={showEditPassword ? "隐藏" : "显示"}
+                        disabled={busy}
+                        onClick={() => setShowEditPassword((v) => !v)}
+                      >
+                        {showEditPassword ? (
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              d="M3 3l18 18M10.6 10.6a2 2 0 002.8 2.8M9.9 5.1A9.8 9.8 0 0112 5c5 0 9.3 3.1 11 7-.5 1.2-1.3 2.4-2.3 3.4M6.1 6.1C4.2 7.4 2.8 9.1 2 12c1.7 3.9 6 7 11 7 1.4 0 2.7-.3 3.9-.8"
+                            />
+                          </svg>
+                        ) : (
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"
+                            />
+                            <circle
+                              cx="12"
+                              cy="12"
+                              r="3"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                            />
+                          </svg>
+                        )}
+                      </button>
+                    </div>
+                  </label>
+                  <label>
+                    path_id（CID，可选）
+                    <input
+                      value={pathId}
+                      onChange={(e) => setPathId(e.target.value)}
+                      placeholder="留空 = 默认「云下载」"
+                    />
+                  </label>
+                  <label>
+                    别名（可选）
+                    <input
+                      value={pathAlias}
+                      onChange={(e) => setPathAlias(e.target.value)}
+                      placeholder="任务页下拉显示名"
+                    />
+                  </label>
+                </div>
+                <div className="row">
+                  <button
+                    type="submit"
+                    className="btn-compact"
+                    disabled={busy}
+                  >
+                    保存
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div className="user-edit-block">
+              <h3 className="user-edit-block-title">API Token</h3>
+              <div className="token-box token-box-compact">
+                <code>{token || (busy ? "加载中…" : "尚未生成")}</code>
+              </div>
+              <div className="row">
                 <button
                   type="button"
                   className="secondary btn-compact"
-                  disabled={busy}
-                  onClick={() => void toggleEnabled(u)}
+                  disabled={busy || !token}
+                  onClick={() => downloadFilledSkill()}
                 >
-                  {u.enabled ? "停用" : "启用"}
+                  下载 Skill
                 </button>
-              ) : null}
+                <button
+                  type="button"
+                  className="secondary btn-compact"
+                  disabled={busy || !token}
+                  onClick={() => void copyToken(token)}
+                >
+                  复制
+                </button>
+                <button
+                  type="button"
+                  className="btn-compact"
+                  disabled={busy}
+                  onClick={() => void generateToken(u.id)}
+                >
+                  {token ? "重新生成" : "生成"}
+                </button>
+              </div>
             </div>
-          </form>
 
-          <h3 className="section-subhead">API Token</h3>
-          <div className="stack stack-tight form-narrow">
-            <div className="token-box token-box-compact">
-              <code>
-                {token || (busy ? "加载中…" : "尚未生成")}
-              </code>
-            </div>
-            <div className="row">
-              <button
-                type="button"
-                className="secondary btn-compact"
-                disabled={busy || !token}
-                onClick={() => void copyToken(token)}
-              >
-                复制
-              </button>
-              <button
-                type="button"
-                className="btn-compact"
-                disabled={busy}
-                onClick={() => void generateToken(u.id)}
-              >
-                {token ? "重新生成" : "生成"}
-              </button>
+            <div className="user-edit-block">
+              <h3 className="user-edit-block-title">登录方式</h3>
+              <UserAuthBar
+                user={u}
+                state={state}
+                busy={busy}
+                variant="manage"
+                accountActions={
+                  u.role === "user" ? (
+                    <>
+                      <button
+                        type="button"
+                        className="secondary btn-compact"
+                        disabled={busy}
+                        onClick={() => void toggleEnabled(u)}
+                      >
+                        {u.enabled ? "停用账号" : "启用账号"}
+                      </button>
+                      <button
+                        type="button"
+                        className="danger btn-compact"
+                        disabled={busy}
+                        onClick={() => void deleteUser(u)}
+                      >
+                        删除账号
+                      </button>
+                    </>
+                  ) : null
+                }
+                onChanged={() => refreshUsersKeepEdit()}
+                onMessage={setMsg}
+                onError={setError}
+              />
             </div>
           </div>
-
-          {showWebSecurity && isAdmin ? (
-            <AdminAccount state={state} onStateChange={onStateChange} />
-          ) : null}
-
-          {showWebSecurity && !isAdmin ? (
-            <>
-              <h3 className="section-subhead">重置密码</h3>
-              <form
-                className="stack stack-tight form-narrow"
-                onSubmit={(e) => void resetPassword(e)}
-              >
-                <label>
-                  新密码
-                  <input
-                    type="password"
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    minLength={8}
-                    required
-                  />
-                </label>
-                <label>
-                  确认新密码
-                  <input
-                    type="password"
-                    autoComplete="new-password"
-                    value={password2}
-                    onChange={(e) => setPassword2(e.target.value)}
-                    minLength={8}
-                    required
-                  />
-                </label>
-                {passwordHints}
-                <button type="submit" className="btn-compact" disabled={busy}>
-                  重置密码
-                </button>
-              </form>
-            </>
-          ) : null}
         </section>
         {msg ? <div className="msg ok">{msg}</div> : null}
         {error ? <div className="msg error">{error}</div> : null}
@@ -597,34 +654,27 @@ export default function UsersPage({
                   <UserBadges u={u} />
                 </div>
                 <div className="user-list-actions">
-                  {u.role === "user" ? (
-                    <button
-                      type="button"
-                      className="secondary btn-compact"
-                      disabled={busy}
-                      onClick={() => void toggleEnabled(u)}
-                    >
-                      {u.enabled ? "停用" : "启用"}
-                    </button>
-                  ) : null}
+                  <UserAuthBar
+                    user={u}
+                    state={state}
+                    busy={busy}
+                    onChanged={async () => {
+                      await load();
+                      onStateChange();
+                    }}
+                    onMessage={setMsg}
+                    onError={setError}
+                  />
                   <button
                     type="button"
-                    className="secondary btn-compact"
+                    className="auth-chip icon-only action"
+                    aria-label="编辑"
+                    title="编辑"
                     disabled={busy}
-                    onClick={() => void openEdit(u)}
+                    onClick={() => openEdit(u)}
                   >
-                    编辑
+                    <EditIcon />
                   </button>
-                  {u.role === "user" ? (
-                    <button
-                      type="button"
-                      className="danger btn-compact"
-                      disabled={busy}
-                      onClick={() => void deleteUser(u)}
-                    >
-                      删除
-                    </button>
-                  ) : null}
                 </div>
               </li>
             ))}

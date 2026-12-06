@@ -33,7 +33,8 @@ name: offline-task
 description: >-
   Submit magnet, ed2k, HTTP(S), or torrent offline-download tasks via this
   user's offline-task API. Use when the user asks to 离线下载, add a magnet,
-  ed2k, torrent, or cloud offline task.
+  ed2k, torrent, or cloud offline task. Do not read or decode link contents;
+  POST the URL as-is and only check ok:true.
 ---
 
 # ${title}
@@ -59,6 +60,21 @@ Authorization: Bearer ${token}
 
 ${credNote}
 
+## Agent rules (save tokens)
+
+**Do not** open, fetch, decode, summarize, or otherwise inspect magnet / ed2k /
+HTTP(S) link contents. That wastes tokens and time; the offline service only
+needs the raw URL string.
+
+**Do:**
+
+1. Take the link text the user already gave (or a path to a \`.torrent\`).
+2. \`POST\` it exactly as specified below (\`url\` JSON or torrent multipart).
+3. Stop after checking submit success: HTTP 200 and \`{ "ok": true }\`.
+
+**Do not** list/poll tasks, verify file names inside the magnet, or “preview”
+the resource unless the user explicitly asks.
+
 ## Endpoints
 
 ### GET ${base}/api/v1/me
@@ -67,24 +83,30 @@ Returns the bound account (\`name\`, \`path_id\`, \`enabled\`).
 
 ### POST ${base}/api/v1/tasks
 
-JSON body. Path is enforced server-side from the token; do not send
-\`path_id\` / \`wp_path_id\` / \`savepath\` to override.
+JSON body. CID (\`path_id\`) is fixed by the admin token binding — never send
+\`path_id\` / \`wp_path_id\` to override. Optional relative folder under that
+CID: \`path\` or \`savepath\` (same meaning). Example: \`"path":"My Folder"\`
+→ save under \`CID/My Folder\`. Absolute paths (\`/...\`) and \`..\` are rejected.
 
 \`\`\`json
-{ "url": "magnet:?xt=urn:btih:..." }
+{ "url": "magnet:?xt=urn:btih:...", "path": "My Folder" }
 \`\`\`
 
-\`url\` may also be ed2k or http(s).
+\`url\` may also be ed2k or http(s). Omit \`path\`/\`savepath\` to use the CID root
+(or 115 default「云下载」if the account has no bound CID).
 
-Success: \`{ "ok": true }\` (HTTP 200).
+Success criterion: HTTP 200 and body \`{ "ok": true }\`. That is enough;
+do not follow up with extra GETs unless asked.
 
 ### POST ${base}/api/v1/tasks/torrent
 
 \`multipart/form-data\` with field \`file\` = the \`.torrent\` bytes.
+Optional form field \`path\` or \`savepath\` = relative folder under the bound CID.
 Server converts torrent → magnet; the \`.torrent\` is not uploaded to the
-cloud drive.
+cloud drive. Prefer posting the file path directly — do not parse the
+torrent yourself.
 
-Success: \`{ "ok": true }\` (HTTP 200).
+Success criterion: HTTP 200 and body \`{ "ok": true }\`.
 
 ${examplesHeading}
 
@@ -95,13 +117,13 @@ curl -sS ${base}/api/v1/me \\
   -H "Authorization: Bearer ${token}"
 \`\`\`
 
-Submit a link:
+Submit a link (optional folder under bound CID):
 
 \`\`\`bash
 curl -sS ${base}/api/v1/tasks \\
   -H "Authorization: Bearer ${token}" \\
   -H "Content-Type: application/json" \\
-  -d '{"url":"magnet:?xt=urn:btih:EXAMPLE"}'
+  -d '{"url":"magnet:?xt=urn:btih:EXAMPLE","path":"My Folder"}'
 \`\`\`
 
 Submit a torrent file:
@@ -109,7 +131,8 @@ Submit a torrent file:
 \`\`\`bash
 curl -sS ${base}/api/v1/tasks/torrent \\
   -H "Authorization: Bearer ${token}" \\
-  -F "file=@/path/to/file.torrent"
+  -F "file=@/path/to/file.torrent" \\
+  -F "path=My Folder"
 \`\`\`
 
 ## Errors (short)

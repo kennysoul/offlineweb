@@ -584,6 +584,43 @@ describe("auth rules: OIDC", () => {
     });
     expect(putRes.status).toBe(200);
 
+    const getRes = await app.request(
+      "/admin/api/security/oidc",
+      { headers: { Cookie: `admin_session=${cookie}` } },
+      e
+    );
+    expect(getRes.status).toBe(200);
+    const saved = (await getRes.json()) as {
+      configured: boolean;
+      issuer: string;
+      clientId: string;
+      redirectUri: string;
+      hasClientSecret: boolean;
+      clientSecret?: string;
+    };
+    expect(saved.configured).toBe(true);
+    expect(saved.issuer).toBe("https://auth.example.com");
+    expect(saved.clientId).toBe("offlineweb");
+    expect(saved.redirectUri).toBe("https://offline.example.com/auth/callback");
+    expect(saved.hasClientSecret).toBe(true);
+    expect(saved.clientSecret).toBe("sec_test_secret");
+
+    const keepSecretRes = await putOidc(e, cookie, {
+      issuer: "https://auth.example.com",
+      clientId: "offlineweb-renamed",
+      clientSecret: "",
+      redirectUri: "https://offline.example.com/auth/callback",
+    });
+    expect(keepSecretRes.status).toBe(200);
+    const get2 = await app.request(
+      "/admin/api/security/oidc",
+      { headers: { Cookie: `admin_session=${cookie}` } },
+      e
+    );
+    const saved2 = (await get2.json()) as { clientId: string; hasClientSecret: boolean };
+    expect(saved2.clientId).toBe("offlineweb-renamed");
+    expect(saved2.hasClientSecret).toBe(true);
+
     const stateRes = await app.request("/api/system/state", {}, e);
     const state = (await stateRes.json()) as {
       oidcConfigured: boolean;
@@ -852,6 +889,37 @@ describe("auth rules: OIDC", () => {
     expect(delRes.status).toBe(400);
     const err = (await delRes.json()) as { error: string };
     expect(err.error).toBe("cannot_remove_last_login_method");
+  });
+
+  it("DELETE oidc/bind unbinds admin identity but keeps client config", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "admin", "Admin-Pass1!");
+    const cookie = await sessionCookie(e);
+    await putOidc(e, cookie, {
+      issuer: "https://auth.example.com",
+      clientId: "offlineweb",
+      clientSecret: "sec_test_secret",
+      redirectUri: "https://offline.example.com/auth/callback",
+    });
+    await bindOidcWithSub(e, cookie, "user-sub-unbind");
+
+    const unbindRes = await app.request(
+      "/admin/api/security/oidc/bind",
+      {
+        method: "DELETE",
+        headers: { Cookie: `admin_session=${cookie}` },
+      },
+      e
+    );
+    expect(unbindRes.status).toBe(200);
+
+    const stateRes = await app.request("/api/system/state", {}, e);
+    const state = (await stateRes.json()) as {
+      oidcConfigured: boolean;
+      oidcClientConfigured: boolean;
+    };
+    expect(state.oidcConfigured).toBe(false);
+    expect(state.oidcClientConfigured).toBe(true);
   });
 
   it("DELETE oidc allowed when password login still enabled", async () => {

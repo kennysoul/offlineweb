@@ -155,27 +155,40 @@ describe("admin task APIs", () => {
     }
   });
 
-  it("GET /admin/api/tasks lists via mock", async () => {
+  it("GET /admin/api/tasks lists all pages via mock", async () => {
     const e = testEnv();
     await setupAdmin(e);
     const cookie = await sessionCookie(e);
     await save115Cookies(e, { UID: "1234567_D1_100", CID: "c", SEID: "s" });
 
+    let listCalls = 0;
     mock115({
       lists: (body) => {
+        listCalls += 1;
         expect(body).toContain("uid=1234567");
         expect(body).toContain("sign=sign-admin");
+        if (listCalls === 1) {
+          expect(body).toContain("page=1");
+          return {
+            state: true,
+            tasks: Array.from({ length: 50 }, (_, i) => ({
+              info_hash: `h${i}`,
+              name: `t${i}`,
+            })),
+            total: 51,
+          };
+        }
         expect(body).toContain("page=2");
         return {
           state: true,
-          tasks: [{ info_hash: "h1", name: "t1" }],
-          total: 3,
+          tasks: [{ info_hash: "h50", name: "t50" }],
+          total: 51,
         };
       },
     });
 
     const res = await app.request(
-      "/admin/api/tasks?page=2&limit=10&status=0",
+      "/admin/api/tasks?status=0",
       { headers: authHeaders(cookie) },
       e
     );
@@ -186,8 +199,78 @@ describe("admin task APIs", () => {
       total: number;
     };
     expect(body.ok).toBe(true);
-    expect(body.total).toBe(3);
-    expect(body.tasks).toHaveLength(1);
+    expect(body.total).toBe(51);
+    expect(body.tasks).toHaveLength(51);
+    expect(listCalls).toBe(2);
+  });
+
+  it("POST /admin/api/tasks/clear as user deletes only own-path finished tasks", async () => {
+    const e = testEnv();
+    await setupAdmin(e);
+    const adminCookie = await sessionCookie(e);
+    await save115Cookies(e, { UID: "1234567_D1_100", CID: "c", SEID: "s" });
+
+    const createRes = await app.request(
+      "/admin/api/users",
+      {
+        method: "POST",
+        headers: {
+          Cookie: `admin_session=${adminCookie}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: "cid-user",
+          path_id: "cid-mine",
+          web_login_enabled: true,
+          password: "User-Pass1!",
+        }),
+      },
+      e
+    );
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { id: string };
+    const userSid = await createUserSession(e, created.id);
+
+    const deleted: string[] = [];
+    let clearHits = 0;
+    mock115({
+      lists: (body) => {
+        expect(body).toContain("status=3");
+        return {
+          state: true,
+          tasks: [
+            { info_hash: "mine-done", wp_path_id: "cid-mine" },
+            { info_hash: "other-done", wp_path_id: "cid-other" },
+          ],
+          total: 2,
+        };
+      },
+      del: (body) => {
+        const m = /hash=([^&]+)/.exec(body);
+        if (m?.[1]) deleted.push(decodeURIComponent(m[1]));
+        return { state: true };
+      },
+      clear: () => {
+        clearHits += 1;
+        return { state: true };
+      },
+    });
+
+    const res = await app.request(
+      "/admin/api/tasks/clear",
+      {
+        method: "POST",
+        headers: {
+          Cookie: `user_session=${userSid}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ flag: 0 }),
+      },
+      e
+    );
+    expect(res.status).toBe(200);
+    expect(clearHits).toBe(0);
+    expect(deleted).toEqual(["mine-done"]);
   });
 
   it("GET /admin/api/tasks filters by user path_id for web users", async () => {

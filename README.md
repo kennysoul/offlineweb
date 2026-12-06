@@ -2,7 +2,7 @@
 
 基于 Cloudflare Workers + Hono 的网盘离线下载管理服务。
 
-提供轻量化的边缘计算架构，由服务端统一代持网盘凭证发起离线下载。普通用户或第三方自动化工具仅需持有专属 API Token，即可安全提交磁力链接或种子文件，由系统自动强制归档至各自独立的网盘目录中。
+提供轻量化的边缘计算架构，由服务端统一代持网盘凭证发起离线下载。普通用户或第三方自动化工具仅需持有专属 API Token，即可安全提交磁力链接或种子文件；任务写入管理员绑定的 CID，并可附加二级路径。
 
 ---
 
@@ -12,7 +12,7 @@
 - **高等级安全凭证代持**：网盘账号 Cookie、API Token 及外部身份密钥全部采用 AES-GCM 算法在数据库中加密静态持久化，出站调用统一伪装官方客户端特征。
 - **双层权限与目录隔离模型**：
   - **管理端**：支持初始化向导、密码、Passkey（WebAuthn）与可选标准 OIDC 身份源。管理网盘 Cookie 状态、系统安全策略、API 用户及目录绑定。
-  - **API 端**：普通用户或第三方工具（如 Tampermonkey 脚本、下载器自动化插件）仅通过 HTTP Bearer Token 提交任务，无管理界面权限，系统严格强制其任务写入预设的网盘目录（`path_id` / CID）。
+  - **API 端**：普通用户或第三方工具（如 Tampermonkey 脚本、下载器自动化插件）仅通过 HTTP Bearer Token 提交任务；CID（`path_id`）由管理员绑定，可选相对子目录 `path` / `savepath`（如 `CID/My Folder`）。
 - **多登录方式**：支持生物识别 Passkey 免密登录；支持任意兼容 OpenID Connect Discovery 的 IdP（须在本站完成身份绑定）；Setup / 改密要求 ≥8 位且含大小写、数字、特殊字符；可用 Wrangler 脚本重置管理员密码；在配置好至少一种备用登录方式后，支持彻底停用密码登录。生产环境建议在 Cloudflare 侧为登录相关路径配置 Rate Limiting（本应用未内置防爆破限流）。
 - **公开仓库零泄露**：预置配置文件仅包含占位域名（`offline.example.com` / `auth.example.com`）与零 UUID，所有敏感配置与密钥均通过本地环境变量文件或 Workers Secrets 注入。
 
@@ -260,9 +260,12 @@ curl -X POST "https://offline.example.com/api/v1/tasks" \
   -H "Authorization: Bearer YOUR_API_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "url": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+    "url": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+    "path": "My Folder"
   }'
 ```
+
+CID 由管理员绑定，不可改；可选字段 `path`（或同义 `savepath`）可添加二级路径（上例即 `CID/My Folder`）。省略则写入 CID 根目录（未绑定 CID 时用 115 默认「云下载」）。
 
 **响应示例：**
 ```json
@@ -271,14 +274,13 @@ curl -X POST "https://offline.example.com/api/v1/tasks" \
 }
 ```
 
-> **注意**：即使用户在提交请求中额外传入其他保存路径参数，服务端也会一律强制将其覆盖为该用户在后台绑定的 `path_id`，普通用户无权干涉目标目录。
-
 #### 3. 提交 `.torrent` 种子文件
 
 ```bash
 curl -X POST "https://offline.example.com/api/v1/tasks/torrent" \
   -H "Authorization: Bearer YOUR_API_TOKEN" \
-  -F "file=@/path/to/download.torrent"
+  -F "file=@/path/to/download.torrent" \
+  -F "path=My Folder"
 ```
 
 **响应示例：**

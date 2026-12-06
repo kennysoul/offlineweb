@@ -385,7 +385,7 @@ describe("API users and /api/v1", () => {
     expect(res.status).toBe(200);
   });
 
-  it("POST /api/v1/tasks forces wp_path_id and ignores client savepath/path_id", async () => {
+  it("POST /api/v1/tasks forces wp_path_id; rejects absolute savepath; ignores path_id", async () => {
     const e = testEnv();
     await setupAdmin(e);
     const cookie = await sessionCookie(e);
@@ -399,14 +399,7 @@ describe("API users and /api/v1", () => {
       SEID: "seid",
     });
 
-    mockSpaceAndAdd((body) => {
-      expect(body).toContain("wp_path_id=bound-cid-999");
-      expect(body).not.toContain("evil-path");
-      expect(body).not.toContain("savepath=");
-      expect(decodeURIComponent(body)).toContain("magnet:?xt=urn:btih:deadbeef");
-    });
-
-    const res = await app.request(
+    const bad = await app.request(
       "/api/v1/tasks",
       {
         method: "POST",
@@ -423,9 +416,75 @@ describe("API users and /api/v1", () => {
       },
       e
     );
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: string }).error).toBe(
+      "invalid_savepath"
+    );
+
+    mockSpaceAndAdd((body) => {
+      expect(body).toContain("wp_path_id=bound-cid-999");
+      expect(body).not.toContain("client-path");
+      expect(body).not.toContain("client-wp");
+      expect(decodeURIComponent(body)).toContain("magnet:?xt=urn:btih:deadbeef");
+    });
+
+    const okRes = await app.request(
+      "/api/v1/tasks",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          url: "magnet:?xt=urn:btih:deadbeef",
+          path_id: "client-path",
+          wp_path_id: "client-wp",
+        }),
+      },
+      e
+    );
+    expect(okRes.status).toBe(200);
+    expect(((await okRes.json()) as { ok: boolean }).ok).toBe(true);
+  });
+
+  it("POST /api/v1/tasks accepts relative path/savepath under bound CID", async () => {
+    const e = testEnv();
+    await setupAdmin(e);
+    const cookie = await sessionCookie(e);
+    const { token } = await createUserWithToken(e, cookie, {
+      name: "folder-user",
+      path_id: "bound-cid-folder",
+    });
+    await save115Cookies(e, {
+      UID: "1234567_D1_100",
+      CID: "cid",
+      SEID: "seid",
+    });
+
+    mockSpaceAndAdd((body) => {
+      expect(body).toContain("wp_path_id=bound-cid-folder");
+      const params = new URLSearchParams(body);
+      expect(params.get("savepath")).toBe("My Folder");
+    });
+
+    const res = await app.request(
+      "/api/v1/tasks",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          url: "magnet:?xt=urn:btih:cafe",
+          path: "My Folder",
+        }),
+      },
+      e
+    );
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { ok: boolean };
-    expect(body.ok).toBe(true);
+    expect(((await res.json()) as { ok: boolean }).ok).toBe(true);
   });
 
   it("disabled user gets 401 on /api/v1", async () => {

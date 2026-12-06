@@ -6,8 +6,8 @@
   --muted: #5c6570;
   --border: #d8dde3;
   --accent: #1f6feb;
-  --danger: #b42318;
-  --ok: #067647;
+  --danger: #f04438;
+  --ok: #12b76a;
   --tap: 2.5rem;
   --pad-x: 0.75rem;
   font-family: "IBM Plex Sans", "Noto Sans SC", "PingFang SC", "Helvetica Neue",
@@ -63,9 +63,9 @@ select {
 
 button {
   cursor: pointer;
-  background: var(--accent);
-  color: #fff;
-  border: 0;
+  background: #eef1f5;
+  color: var(--accent);
+  border: 1px solid var(--accent);
   border-radius: 6px;
   padding: 0.55rem 0.9rem;
   min-height: var(--tap);
@@ -75,10 +75,13 @@ button {
 button.secondary {
   background: #eef1f5;
   color: var(--text);
+  border-color: var(--border);
 }
 
 button.danger {
-  background: var(--danger);
+  background: #eef1f5;
+  color: var(--danger);
+  border-color: var(--danger);
 }
 
 button:disabled {
@@ -275,6 +278,7 @@ label {
   min-height: var(--tap);
   padding: 0;
   border-radius: 8px;
+  border: 1px solid var(--border);
   background: #eef1f5;
   color: var(--text);
   margin-right: 0;
@@ -285,13 +289,10 @@ label {
 }
 
 .submit-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.6rem;
-}
-
-.submit-actions button {
-  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
 }
 
 .submit-panel textarea.url-batch {
@@ -309,29 +310,93 @@ label {
 }
 
 .tasks-list-head {
-  margin-bottom: 0.55rem;
-  align-items: flex-start;
+  margin-bottom: 0.45rem;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.75rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.tasks-list-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .tasks-list-head h2 {
   margin: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  flex: 0 0 auto;
 }
 
-.tasks-meta {
-  margin: 0.2rem 0 0;
-  font-size: 0.85rem;
+.tasks-count {
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .tasks-list-panel .status-tabs {
-  margin: 0 0 0.75rem;
+  margin: 0;
+  border-bottom: none;
+  overflow: hidden;
+  scrollbar-width: none;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.tasks-list-panel .status-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tasks-list-panel .status-tabs button {
+  padding: 0.2rem 0.45rem;
+  font-size: 0.85rem;
+  min-height: 1.75rem;
+  border-bottom: 2px solid transparent;
+  margin-bottom: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.tasks-list-panel .status-tabs button.active {
+  border-bottom-color: var(--accent);
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .tasks-empty {
   margin: 0.35rem 0 0.15rem;
 }
 
-.tasks-pager {
-  margin-top: 0.75rem;
+.tasks-list-panel table {
+  min-width: 0;
+  table-layout: fixed;
+}
+
+.tasks-list-panel th:nth-child(1),
+.tasks-list-panel td:nth-child(1) {
+  width: auto;
+  word-break: break-word;
+}
+
+.tasks-list-panel th:nth-child(2),
+.tasks-list-panel td:nth-child(2) {
+  width: 6.5rem;
+  white-space: nowrap;
+}
+
+.tasks-list-panel th:nth-child(3),
+.tasks-list-panel td:nth-child(3) {
+  width: 7.5rem;
+  white-space: nowrap;
 }
 
 .nav {
@@ -543,6 +608,187 @@ h2 {
 .users-page select,
 .users-page textarea {
   padding: 0.4rem 0.55rem;
+}
+
+.user-edit-sections {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.user-edit-block {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.65rem 0.75rem;
+  background: #fafbfc;
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.user-edit-block-title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.user-edit-fields {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.user-edit-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.user-edit-inline input {
+  flex: 1 1 10rem;
+  min-width: 0;
+  width: auto;
+}
+
+.passkey-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.passkey-list-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.55rem;
+  font-size: 0.88rem;
+}
+
+.passkey-list-row code {
+  margin-right: auto;
+}
+
+.auth-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  align-items: center;
+}
+
+.auth-bar-manage {
+  gap: 0.4rem;
+}
+
+.auth-bar-manage .auth-text-on {
+  color: #1a73e8;
+  border-color: #1a73e8;
+  background: #eef4ff;
+}
+
+.auth-chip {
+  min-width: 2rem;
+  min-height: 2rem;
+  width: auto;
+  height: 2rem;
+  padding: 0 0.4rem;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1;
+  background: #fff;
+  color: #9aa3ad;
+  border: 1px solid #cfd5dc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+}
+
+.auth-chip.icon-only {
+  width: 2rem;
+  padding: 0;
+}
+
+.auth-icon {
+  width: 1.05rem;
+  height: 1.05rem;
+  display: block;
+}
+
+.auth-chip.on {
+  color: #1a73e8;
+  border-color: #1a73e8;
+  background: #eef4ff;
+}
+
+.auth-chip.off {
+  color: #9aa3ad;
+  border-color: #d5dae0;
+  background: #f3f5f8;
+}
+
+.auth-chip.action {
+  color: var(--text);
+  border-color: var(--border);
+  background: #fff;
+  font-weight: 500;
+}
+
+.auth-chip:disabled {
+  opacity: 0.45;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(20, 24, 30, 0.45);
+}
+
+.modal-card {
+  width: min(100%, 26rem);
+  max-height: min(90vh, 36rem);
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+  padding: 0.85rem 0.95rem;
+}
+
+.modal-card-wide {
+  width: min(100%, 34rem);
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.65rem;
+}
+
+.modal-head h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.modal-body {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.user-list-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+  justify-content: flex-end;
 }
 
 .user-list {
@@ -797,14 +1043,54 @@ pre code {
   background: #f3f5f8;
 }
 
+.secret-input-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+
+.secret-input-wrap input {
+  padding-right: 2.6rem;
+}
+
+.secret-toggle {
+  position: absolute;
+  top: 50%;
+  right: 0.2rem;
+  transform: translateY(-50%);
+  width: 2.1rem;
+  height: 2.1rem;
+  min-width: 2.1rem;
+  min-height: 2.1rem;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.secret-toggle:hover:not(:disabled) {
+  color: var(--text);
+  background: transparent;
+}
+
+.secret-toggle svg {
+  width: 1.1rem;
+  height: 1.1rem;
+  display: block;
+}
+
 img {
   max-width: 100%;
   height: auto;
 }
 
 .task-status-finished {
-  color: var(--ok);
+  color: #00c853;
   font-weight: 600;
+  text-shadow: 0 0 0.55em rgba(0, 200, 83, 0.45);
 }
 
 .task-status-downloading {
@@ -813,8 +1099,9 @@ img {
 }
 
 .task-status-failed {
-  color: var(--danger);
+  color: #ff3b30;
   font-weight: 600;
+  text-shadow: 0 0 0.55em rgba(255, 59, 48, 0.45);
 }
 
 .task-status-unknown {

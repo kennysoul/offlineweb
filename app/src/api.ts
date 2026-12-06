@@ -110,6 +110,30 @@ export function errMsg(e: unknown): string {
     if (code === "cannot_remove_last_login_method") {
       return "不能移除最后一种登录方式";
     }
+    if (code === "invalid_savepath") {
+      return "子目录无效：请用相对路径（如 My Folder），不要用 / 开头或 ..";
+    }
+    if (code === "savepath_requires_path_id") {
+      return "账号未绑定 CID，无法指定子目录";
+    }
+    if (code === "discovery_failed") {
+      return "无法拉取 OIDC Discovery（检查 Issuer 是否可访问）";
+    }
+    if (code === "discovery_invalid") {
+      return "OIDC Discovery 返回无效，缺少 authorization/token 端点";
+    }
+    if (code === "incomplete_oidc_config" || code === "issuer_client_redirect_required") {
+      return "请填写完整的 Issuer、Client ID、Redirect URI（首次还需 Client Secret）";
+    }
+    if (code === "oidc_not_bound") {
+      return "尚未绑定 OIDC";
+    }
+    if (code === "oidc_not_configured") {
+      return "OIDC 尚未配置";
+    }
+    if (code === "oidc_client_not_configured") {
+      return "请先保存全局 OIDC 客户端配置";
+    }
     if (code === "forbidden") {
       return "无权限";
     }

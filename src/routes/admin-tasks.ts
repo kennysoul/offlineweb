@@ -1,5 +1,10 @@
 import { Hono } from "hono";
 import type { Env } from "../env";
+import {
+  parseUserSavepath,
+  savepathFromForm,
+  savepathFromRecord,
+} from "../lib/savepath";
 import { torrentToMagnet } from "../lib/torrent";
 import {
   requireWebSession,
@@ -13,6 +18,7 @@ import {
   retryTask,
   type AddResult,
   type SimpleResult,
+  type TaskListResult,
 } from "../services/lixian";
 
 const adminTasks = new Hono<{ Bindings: Env; Variables: WebSessionVariables }>();
@@ -132,15 +138,71 @@ function taskMatchesUserPath(task: unknown, pathId: string): boolean {
   return taskPath === "" || taskPath === "0";
 }
 
+function taskInfoHash(task: unknown): string {
+  if (!task || typeof task !== "object") return "";
+  const row = task as Record<string, unknown>;
+  const raw = row.info_hash ?? row.hash;
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+/**
+ * Clear finished (flag 0) or failed (flag 2) tasks under this user's path only.
+ * Does not call 115 task_clear (that wipes the whole account queue).
+ */
+async function clearTasksForUserPath(
+  env: Env,
+  pathId: string,
+  flag: number
+): Promise<SimpleResult> {
+  // 115 list filter: 3=finished, 4=failed
+  const listStatus = flag === 2 ? 4 : 3;
+  const pageSize = 50;
+  const hashes: string[] = [];
+  for (let page = 1; page <= 40; page++) {
+    const listed = await listTasks(env, {
+      page,
+      limit: pageSize,
+      status: listStatus,
+    });
+    if (!listed.ok) return listed;
+    const batch = listed.tasks ?? [];
+    for (const t of batch) {
+      if (!taskMatchesUserPath(t, pathId)) continue;
+      const hash = taskInfoHash(t);
+      if (hash) hashes.push(hash);
+    }
+    if (batch.length < pageSize) break;
+  }
+
+  for (const hash of hashes) {
+    const del = await deleteTask(env, hash);
+    if (!del.ok) return del;
+  }
+  return { ok: true };
+}
+
+/** Fetch every page from 115 so the UI can show a flat list. */
+async function listAllTasks(env: Env, status: number): Promise<TaskListResult> {
+  const pageSize = 50;
+  const tasks: NonNullable<TaskListResult["tasks"]> = [];
+  let total = 0;
+  for (let page = 1; page <= 40; page++) {
+    const listed = await listTasks(env, { page, limit: pageSize, status });
+    if (!listed.ok) return listed;
+    total = listed.total ?? total;
+    const batch = listed.tasks ?? [];
+    tasks.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  return { ok: true, tasks, total: total || tasks.length };
+}
+
 adminTasks.get("/admin/api/tasks", requireWebSession, async (c) => {
-  const page = Number(c.req.query("page") ?? "1");
-  const limit = Number(c.req.query("limit") ?? "50");
   const status = Number(c.req.query("status") ?? "0");
-  const result = await listTasks(c.env, {
-    page: Number.isFinite(page) && page > 0 ? page : 1,
-    limit: Number.isFinite(limit) && limit > 0 ? limit : 50,
-    status: Number.isFinite(status) ? status : 0,
-  });
+  const result = await listAllTasks(
+    c.env,
+    Number.isFinite(status) ? status : 0
+  );
   if (!result.ok) {
     const mapped = mapSimpleResult(result);
     return c.json(mapped.body, mapped.status);
@@ -177,12 +239,24 @@ adminTasks.post("/admin/api/tasks", requireWebSession, async (c) => {
   }
 
   const session = c.get("webSession");
-  const pathOpts =
-    session.role === "user"
-      ? session.pathId
-        ? { wp_path_id: session.pathId }
-        : {}
-      : pathOptsFromBody(body);
+  let pathOpts: { wp_path_id?: string; savepath?: string };
+  if (session.role === "user") {
+    const parsed = parseUserSavepath(
+      savepathFromRecord(body as Record<string, unknown>)
+    );
+    if (!parsed.ok) {
+      return c.json({ error: parsed.error }, 400);
+    }
+    if (parsed.savepath && !session.pathId) {
+      return c.json({ error: "savepath_requires_path_id" }, 400);
+    }
+    pathOpts = {
+      ...(session.pathId ? { wp_path_id: session.pathId } : {}),
+      ...(parsed.savepath ? { savepath: parsed.savepath } : {}),
+    };
+  } else {
+    pathOpts = pathOptsFromBody(body);
+  }
 
   const result = await addTaskUrl(c.env, {
     url,
@@ -212,12 +286,22 @@ adminTasks.post("/admin/api/tasks/torrent", requireWebSession, async (c) => {
   }
 
   const session = c.get("webSession");
-  const pathOpts =
-    session.role === "user"
-      ? session.pathId
-        ? { wp_path_id: session.pathId }
-        : {}
-      : pathOptsFromForm(form);
+  let pathOpts: { wp_path_id?: string; savepath?: string };
+  if (session.role === "user") {
+    const parsed = parseUserSavepath(savepathFromForm(form));
+    if (!parsed.ok) {
+      return c.json({ error: parsed.error }, 400);
+    }
+    if (parsed.savepath && !session.pathId) {
+      return c.json({ error: "savepath_requires_path_id" }, 400);
+    }
+    pathOpts = {
+      ...(session.pathId ? { wp_path_id: session.pathId } : {}),
+      ...(parsed.savepath ? { savepath: parsed.savepath } : {}),
+    };
+  } else {
+    pathOpts = pathOptsFromForm(form);
+  }
 
   const result = await addTaskUrl(c.env, {
     url: magnet,
@@ -246,10 +330,6 @@ adminTasks.delete("/admin/api/tasks/:hash", requireWebSession, async (c) => {
 });
 
 adminTasks.post("/admin/api/tasks/clear", requireWebSession, async (c) => {
-  // Only admins may clear the full offline list.
-  if (c.get("webSession").role !== "admin") {
-    return c.json({ error: "forbidden" }, 403);
-  }
   let flag = 0;
   try {
     const body = await c.req.json();
@@ -259,7 +339,12 @@ adminTasks.post("/admin/api/tasks/clear", requireWebSession, async (c) => {
   } catch {
     // empty / non-JSON body → default flag 0
   }
-  const mapped = mapSimpleResult(await clearTasks(c.env, flag));
+  const session = c.get("webSession");
+  const result =
+    session.role === "admin"
+      ? await clearTasks(c.env, flag)
+      : await clearTasksForUserPath(c.env, session.pathId, flag);
+  const mapped = mapSimpleResult(result);
   return c.json(mapped.body, mapped.status);
 });
 

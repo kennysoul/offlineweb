@@ -328,9 +328,6 @@ export default function App() {
               </span>
             ) : null}
           </h1>
-          <p className="muted topbar-sub">
-            {role === "admin" ? "管理员" : "用户"} session
-          </p>
         </div>
         <button
           type="button"
