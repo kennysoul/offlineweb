@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Offlineweb 一键离线
+// @name         ofd
 // @namespace    https://github.com/example/offlineweb
-// @version      1.0.5
+// @version      1.0.6
 // @description  识别网页磁力 / ed2k / 种子 / 站点规则链接，一键提交到 Offlineweb（Bearer Token）
 // @author       offlineweb
 // @match        *://*/*
@@ -359,7 +359,7 @@ extract = function (html, url) {
     originInput.select();
   }
 
-  GM_registerMenuCommand("Offlineweb 设置", openSettingsPanel);
+  GM_registerMenuCommand("ofd 设置", openSettingsPanel);
 
   const FAB_HOST_ID = "offlineweb-ofd-fab-host";
 
@@ -398,7 +398,7 @@ extract = function (html, url) {
           50% { transform: scale(1.04); }
         }
       </style>
-      <button type="button" title="Offlineweb 设置">ofd 设置</button>
+      <button type="button" title="ofd 设置">ofd 设置</button>
     `;
     const btn = shadow.querySelector("button");
     function refresh() {
@@ -1182,7 +1182,7 @@ extract = function (html, url) {
     ensureSettingsFab();
     if (!isConfigured()) {
       console.info(
-        "[Offlineweb] 尚未配置。点右下角「ofd 配置」，或 Stay/油猴菜单「Offlineweb 设置」"
+        "[ofd] 尚未配置。点右下角「ofd 配置」，或 Stay/油猴菜单「ofd 设置」"
       );
       // Stay/iOS 不容易找到菜单：未配置时自动弹出一次设置面板
       setTimeout(() => {

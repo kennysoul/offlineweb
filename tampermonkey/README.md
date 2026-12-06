@@ -1,4 +1,4 @@
-# Offlineweb 油猴脚本
+# ofd（Offlineweb 油猴脚本）
 
 识别网页上的磁力 / ed2k / `.torrent` 链接，以及 115 Plus 同款站点规则（如论坛附件、`sidhub.cc` 识别脚本），一键提交到 Offlineweb。
 
@@ -8,7 +8,7 @@
 2. 打开本目录的 [`offlineweb.user.js`](./offlineweb.user.js)，或从你的 Git 托管 raw 地址安装（路径：`tampermonkey/offlineweb.user.js`）
 3. 打开任意网页后：
    - **推荐**：点页面右下角浮动按钮 **ofd 设置** / **ofd 配置**
-   - 或油猴 / Stay 脚本菜单 → **Offlineweb 设置**
+   - 或油猴 / Stay 脚本菜单 → **ofd 设置**
    - 填写 URL（如 `https://offline.example.com`）与 API Token（Offlineweb「设置」页复制）
 
 ### Stay（iOS Safari）

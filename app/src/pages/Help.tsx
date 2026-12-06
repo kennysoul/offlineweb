@@ -31,7 +31,7 @@ export default function HelpPage() {
               target="_blank"
               rel="noreferrer"
             >
-              安装 offlineweb.user.js
+              安装 ofd
             </a>
             （Tampermonkey / Stay；页内右下角「ofd 设置」填 URL + Token）
           </li>
