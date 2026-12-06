@@ -25,15 +25,16 @@ export default function HelpPage() {
         </p>
         <ul className="muted">
           <li>
-            浏览器油猴脚本 —{" "}
+            浏览器油猴脚本 ofd —{" "}
             <a
-              href="https://greasyfork.org/scripts/609311-ofd"
+              href="https://greasyfork.org/zh-CN/scripts/609311-ofd"
               target="_blank"
               rel="noreferrer"
             >
-              安装 ofd
+              Greasy Fork 安装
             </a>
-            （Tampermonkey / Stay；页内右下角「ofd 设置」填 URL + Token）
+            （Tampermonkey / Stay；安装后在页内「ofd 设置」自行填写本站 URL 与 API
+            Token。为安全起见不提供已配置好的脚本下载）
           </li>
           <li>
             AI 助手 Skill（脱敏模板）—{" "}
