@@ -2,8 +2,9 @@
 // @name         ofd
 // @namespace    https://github.com/example/offlineweb
 // @version      1.0.6
-// @description  识别网页磁力 / ed2k / 种子 / 站点规则链接，一键提交到 Offlineweb（Bearer Token）
+// @description  自定义服务专用脚本
 // @author       offlineweb
+// @license      MIT
 // @match        *://*/*
 // @exclude      *://115.com/*
 // @exclude      *://*.115.com/*
