@@ -1,11 +1,10 @@
 // ==UserScript==
 // @name         Offlineweb 一键离线
 // @namespace    https://github.com/example/offlineweb
-// @version      1.0.4
+// @version      1.0.5
 // @description  识别网页磁力 / ed2k / 种子 / 站点规则链接，一键提交到 Offlineweb（Bearer Token）
 // @author       offlineweb
 // @match        *://*/*
-// @exclude      *://offline.example.com/*
 // @exclude      *://115.com/*
 // @exclude      *://*.115.com/*
 // @grant        GM_getValue
@@ -1124,13 +1123,22 @@ extract = function (html, url) {
 
   function main() {
     pageDomain = extractPageDomain();
-    // 跳过自家管理站（@exclude 兜底）
-    if (
-      pageDomain === "offline.example.com" ||
-      pageDomain.endsWith(".115.com") ||
-      pageDomain === "115.com"
-    ) {
-      return;
+    // 跳过 115；若已配置 Offlineweb，也跳过该服务站本身
+    try {
+      const configuredHost = getOrigin()
+        ? new URL(getOrigin()).hostname.replace(/^www\./, "")
+        : "";
+      if (
+        pageDomain === "115.com" ||
+        pageDomain.endsWith(".115.com") ||
+        (configuredHost &&
+          (pageDomain === configuredHost ||
+            pageDomain.endsWith("." + configuredHost)))
+      ) {
+        return;
+      }
+    } catch {
+      /* ignore bad origin */
     }
 
     scheduleScan();

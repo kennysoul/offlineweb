@@ -5,8 +5,7 @@
 ## 安装
 
 1. 安装 [Tampermonkey](https://www.tampermonkey.net/) / Violentmonkey
-2. 打开本目录的 [`offlineweb.user.js`](./offlineweb.user.js)，或用 raw 链接安装：
-   - `https://greasyfork.org/scripts/609311-ofd`
+2. 打开本目录的 [`offlineweb.user.js`](./offlineweb.user.js)，或从你的 Git 托管 raw 地址安装（路径：`tampermonkey/offlineweb.user.js`）
 3. 打开任意网页后：
    - **推荐**：点页面右下角浮动按钮 **ofd 设置** / **ofd 配置**
    - 或油猴 / Stay 脚本菜单 → **Offlineweb 设置**
