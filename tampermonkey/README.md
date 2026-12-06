@@ -7,7 +7,7 @@
 1. 安装 [Tampermonkey](https://www.tampermonkey.net/) / Violentmonkey
 2. 打开本目录的 [`offlineweb.user.js`](./offlineweb.user.js)，或用 raw 链接安装：
    - `https://greasyfork.org/scripts/609311-ofd`
-3. 油猴菜单 → **配置 Offlineweb（URL + Token）**
+3. 油猴菜单 → **Offlineweb 设置**（页内面板，非浏览器对话框）
    - URL：例如 `https://offline.example.com`
    - Token：在 Offlineweb「设置」页复制
 
@@ -15,7 +15,7 @@
 
 - 页面中匹配到的链接旁会出现蓝色 **ofd** 按钮（样式对齐 115 Plus 的「115」按钮；站点规则匹配为橙色）
 - 点击即 `POST /api/v1/tasks` 或 `/api/v1/tasks/torrent`
-- 未配置时点按钮会弹出配置；CID 使用账号绑定目录（脚本不改 CID）
+- 未配置时点按钮会打开设置面板；CID 使用账号绑定目录（脚本不改 CID）
 
 ## 识别范围（对齐 115 Plus evo）
 

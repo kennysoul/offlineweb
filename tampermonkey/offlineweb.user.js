@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Offlineweb 一键离线
 // @namespace    https://github.com/example/offlineweb
-// @version      1.0.1
+// @version      1.0.3
 // @description  识别网页磁力 / ed2k / 种子 / 站点规则链接，一键提交到 Offlineweb（Bearer Token）
 // @author       offlineweb
 // @match        *://*/*
@@ -24,12 +24,18 @@
 (function () {
   "use strict";
 
+  // 防止油猴重复安装 / 重复注入各跑一遍 → 两个 ofd
+  if (window.__OFFLINEWEB_OFD__) return;
+  window.__OFFLINEWEB_OFD__ = true;
+
   const STORAGE_ORIGIN = "offlineweb_origin";
   const STORAGE_TOKEN = "offlineweb_token";
   const BTN_CLASS = "send-to-offlineweb-button";
+  const BTN_KEY_ATTR = "data-ow-key";
 
   const MAGNET_REGEX =
     /magnet:\?xt=urn:btih:[a-zA-Z0-9]{32,40}(&[^=]+=[^&]*)*?/gi;
+  const BTIH_REGEX = /urn:btih:([a-zA-Z0-9]{32,40})/i;
   const TORRENT_REGEX = /[\w\-.]+\.torrent($|\?|#)/i;
   const ED2K_REGEX = /ed2k:\/\/\|file\|.+?\|\d+?\|.+?\|/i;
   const ED2K_TEXT_REGEX =
@@ -80,13 +86,63 @@ extract = function (html, url) {
   };
 
   const processedNodes = new WeakMap();
-  const processedMagnetLinks = new Set();
-  const processedEd2kLinks = new Set();
-  const processedLinks = new Set();
+  /** @type {Set<string>} magnet/ed2k/torrent 去重键（btih / ed2k hash / url） */
+  const processedKeys = new Set();
   const scriptCache = new Map();
 
   let pageDomain = "";
   let scanTimer = 0;
+
+  function magnetKey(url) {
+    if (!url || typeof url !== "string") return "";
+    const m = url.match(BTIH_REGEX);
+    return m ? `magnet:${m[1].toLowerCase()}` : "";
+  }
+
+  function ed2kKey(url) {
+    if (!url || typeof url !== "string") return "";
+    const m = url.match(
+      /ed2k:\/\/\|file\|[^|]+\|\d+\|([a-fA-F0-9]{32})\|/i
+    );
+    return m ? `ed2k:${m[1].toLowerCase()}` : "";
+  }
+
+  function linkDedupeKey(url, ruleType) {
+    if (isMagnetLink(url) || (typeof url === "string" && url.includes("btih:"))) {
+      return magnetKey(url) || `url:${url}`;
+    }
+    if (isEdLink(url) || (typeof url === "string" && url.startsWith("ed2k:"))) {
+      return ed2kKey(url) || `url:${url}`;
+    }
+    if (ruleType === "torrent" || isTorrentLink(url)) {
+      return `torrent:${String(url).split("#")[0]}`;
+    }
+    return `url:${url}`;
+  }
+
+  function hasButtonForKey(key, nearEl) {
+    if (!key) return false;
+    if (processedKeys.has(key)) return true;
+    const root = nearEl?.closest?.("li, article, tr, .result, .search-item, div") ||
+      nearEl?.parentElement ||
+      document;
+    try {
+      const found = root.querySelector?.(`.${BTN_CLASS}[${BTN_KEY_ATTR}="${CSS.escape(key)}"]`);
+      return Boolean(found);
+    } catch {
+      const all = (root.querySelectorAll?.(`.${BTN_CLASS}`) || []);
+      for (const el of all) {
+        if (el.getAttribute(BTN_KEY_ATTR) === key) return true;
+      }
+      return false;
+    }
+  }
+
+  function claimKey(key) {
+    if (!key || processedKeys.has(key)) return false;
+    processedKeys.add(key);
+    return true;
+  }
 
   function getOrigin() {
     return String(GM_getValue(STORAGE_ORIGIN, "") || "")
@@ -102,44 +158,209 @@ extract = function (html, url) {
     return Boolean(getOrigin() && getToken());
   }
 
-  function promptConfig() {
-    const curOrigin = getOrigin();
-    const nextOrigin = window.prompt(
-      "Offlineweb 服务地址（例如 https://offline.example.com）",
-      curOrigin || "https://offline.example.com"
-    );
-    if (nextOrigin == null) return;
-    const trimmed = nextOrigin.trim().replace(/\/+$/, "");
-    if (!trimmed) {
-      showToast("地址不能为空", "error");
-      return;
-    }
-    GM_setValue(STORAGE_ORIGIN, trimmed);
+  const SETTINGS_HOST_ID = "offlineweb-ofd-settings-host";
 
-    const curToken = getToken();
-    const nextToken = window.prompt(
-      "API Token（设置页复制）",
-      curToken || ""
-    );
-    if (nextToken == null) return;
-    const tok = nextToken.trim();
-    if (!tok) {
-      showToast("Token 不能为空", "error");
-      return;
-    }
-    GM_setValue(STORAGE_TOKEN, tok);
-    showToast("已保存 Offlineweb 配置", "success");
+  function closeSettingsPanel() {
+    document.getElementById(SETTINGS_HOST_ID)?.remove();
   }
 
-  GM_registerMenuCommand("配置 Offlineweb（URL + Token）", promptConfig);
-  GM_registerMenuCommand("查看当前配置", () => {
-    const o = getOrigin() || "（未设置）";
-    const t = getToken();
-    const masked = t
-      ? `${t.slice(0, 4)}…${t.slice(-4)}（${t.length} 字符）`
-      : "（未设置）";
-    window.alert(`URL: ${o}\nToken: ${masked}`);
-  });
+  function openSettingsPanel() {
+    closeSettingsPanel();
+
+    const host = document.createElement("div");
+    host.id = SETTINGS_HOST_ID;
+    host.style.cssText =
+      "all:initial;position:fixed;inset:0;z-index:2147483647;font-family:system-ui,-apple-system,sans-serif;";
+    const shadow = host.attachShadow({ mode: "open" });
+
+    shadow.innerHTML = `
+      <style>
+        :host { all: initial; }
+        * { box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+        .backdrop {
+          position: fixed; inset: 0;
+          background: rgba(15, 23, 42, 0.55);
+          display: flex; align-items: center; justify-content: center;
+          padding: 16px;
+        }
+        .panel {
+          width: min(420px, 100%);
+          background: #fff;
+          color: #0f172a;
+          border-radius: 12px;
+          box-shadow: 0 20px 50px rgba(0,0,0,.25);
+          overflow: hidden;
+        }
+        .head {
+          display: flex; align-items: center; justify-content: space-between;
+          padding: 14px 16px;
+          border-bottom: 1px solid #e2e8f0;
+          background: #f8fafc;
+        }
+        .head h2 {
+          margin: 0; font-size: 16px; font-weight: 650;
+        }
+        .close {
+          border: none; background: transparent; cursor: pointer;
+          font-size: 20px; line-height: 1; color: #64748b; padding: 4px 8px;
+          border-radius: 6px;
+        }
+        .close:hover { background: #e2e8f0; color: #0f172a; }
+        .body { padding: 16px; display: grid; gap: 12px; }
+        label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: #334155; }
+        input {
+          width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1;
+          border-radius: 8px; font-size: 14px; font-weight: 400; color: #0f172a;
+          outline: none; background: #fff;
+        }
+        input:focus { border-color: #0078d7; box-shadow: 0 0 0 3px rgba(0,120,215,.15); }
+        .hint { margin: 0; font-size: 12px; font-weight: 400; color: #64748b; line-height: 1.4; }
+        .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px; }
+        button.action {
+          border: 1px solid #cbd5e1; background: #fff; color: #0f172a;
+          border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 600;
+          cursor: pointer;
+        }
+        button.action:hover { background: #f1f5f9; }
+        button.action.primary {
+          background: #0078d7; border-color: #0078d7; color: #fff;
+        }
+        button.action.primary:hover { background: #0066b8; }
+        button.action.danger { color: #b91c1c; border-color: #fecaca; }
+        .status {
+          font-size: 12px; color: #64748b; padding: 8px 10px;
+          background: #f8fafc; border-radius: 8px; border: 1px solid #e2e8f0;
+        }
+        .status.ok { color: #166534; background: #f0fdf4; border-color: #bbf7d0; }
+        .status.bad { color: #991b1b; background: #fef2f2; border-color: #fecaca; }
+        .secret-wrap { position: relative; }
+        .secret-wrap input { padding-right: 64px; }
+        .toggle {
+          position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+          border: none; background: #f1f5f9; color: #475569; border-radius: 6px;
+          font-size: 12px; padding: 4px 8px; cursor: pointer;
+        }
+      </style>
+      <div class="backdrop" part="backdrop">
+        <div class="panel" role="dialog" aria-modal="true" aria-labelledby="ow-title">
+          <div class="head">
+            <h2 id="ow-title">Offlineweb 配置</h2>
+            <button type="button" class="close" aria-label="关闭">×</button>
+          </div>
+          <form class="body">
+            <p class="hint">只需填写服务地址与 API Token（在 Offlineweb「设置」页复制）。配置保存在油猴本地。</p>
+            <label>
+              服务 URL
+              <input name="origin" type="url" required placeholder="https://offline.example.com" autocomplete="off" spellcheck="false" />
+            </label>
+            <label>
+              API Token
+              <div class="secret-wrap">
+                <input name="token" type="password" required placeholder="粘贴 API Token" autocomplete="off" spellcheck="false" />
+                <button type="button" class="toggle" data-toggle>显示</button>
+              </div>
+            </label>
+            <div class="status" data-status></div>
+            <div class="row">
+              <button type="button" class="action danger" data-clear>清除</button>
+              <button type="button" class="action" data-cancel>取消</button>
+              <button type="submit" class="action primary">保存</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+
+    const form = shadow.querySelector("form");
+    const originInput = shadow.querySelector('input[name="origin"]');
+    const tokenInput = shadow.querySelector('input[name="token"]');
+    const statusEl = shadow.querySelector("[data-status]");
+    const toggleBtn = shadow.querySelector("[data-toggle]");
+
+    originInput.value = getOrigin() || "https://offline.example.com";
+    tokenInput.value = getToken();
+
+    function setStatus(text, kind) {
+      statusEl.textContent = text;
+      statusEl.className = "status" + (kind ? ` ${kind}` : "");
+    }
+
+    if (isConfigured()) {
+      const t = getToken();
+      setStatus(
+        `已配置 · Token ${t.slice(0, 4)}…${t.slice(-4)}（${t.length} 字符）`,
+        "ok"
+      );
+    } else {
+      setStatus("尚未配置，保存后即可使用 ofd 按钮", "bad");
+    }
+
+    function onKey(e) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeSettingsPanel();
+      }
+    }
+
+    shadow.querySelector(".close").addEventListener("click", closeSettingsPanel);
+    shadow.querySelector("[data-cancel]").addEventListener("click", closeSettingsPanel);
+    shadow.querySelector(".backdrop").addEventListener("click", (e) => {
+      if (e.target.classList.contains("backdrop")) closeSettingsPanel();
+    });
+    toggleBtn.addEventListener("click", () => {
+      const show = tokenInput.type === "password";
+      tokenInput.type = show ? "text" : "password";
+      toggleBtn.textContent = show ? "隐藏" : "显示";
+    });
+    shadow.querySelector("[data-clear]").addEventListener("click", () => {
+      GM_setValue(STORAGE_ORIGIN, "");
+      GM_setValue(STORAGE_TOKEN, "");
+      originInput.value = "https://offline.example.com";
+      tokenInput.value = "";
+      setStatus("已清除本地配置", "bad");
+      showToast("已清除 Offlineweb 配置", "success");
+    });
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const origin = originInput.value.trim().replace(/\/+$/, "");
+      const token = tokenInput.value.trim();
+      if (!origin) {
+        setStatus("请填写服务 URL", "bad");
+        originInput.focus();
+        return;
+      }
+      if (!/^https?:\/\//i.test(origin)) {
+        setStatus("URL 须以 http:// 或 https:// 开头", "bad");
+        originInput.focus();
+        return;
+      }
+      if (!token) {
+        setStatus("请填写 API Token", "bad");
+        tokenInput.focus();
+        return;
+      }
+      GM_setValue(STORAGE_ORIGIN, origin);
+      GM_setValue(STORAGE_TOKEN, token);
+      setStatus("已保存", "ok");
+      showToast("已保存 Offlineweb 配置", "success");
+      setTimeout(closeSettingsPanel, 250);
+    });
+
+    document.addEventListener("keydown", onKey, true);
+    const obs = new MutationObserver(() => {
+      if (!document.getElementById(SETTINGS_HOST_ID)) {
+        document.removeEventListener("keydown", onKey, true);
+        obs.disconnect();
+      }
+    });
+    obs.observe(document.documentElement, { childList: true, subtree: true });
+
+    document.documentElement.appendChild(host);
+    originInput.focus();
+    originInput.select();
+  }
+
+  GM_registerMenuCommand("Offlineweb 设置", openSettingsPanel);
 
   function isMagnetLink(url) {
     return typeof url === "string" && url.startsWith("magnet:?xt=urn:btih:");
@@ -605,11 +826,12 @@ extract = function (html, url) {
 
   const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="white" style="margin-right:3px;flex-shrink:0"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>`;
 
-  function createSendButton(url, ruleType) {
+  function createSendButton(url, ruleType, key) {
     const button = document.createElement("a");
     button.href = "#";
     button.className = BTN_CLASS;
     button.title = "提交到 Offlineweb";
+    if (key) button.setAttribute(BTN_KEY_ATTR, key);
 
     const configured = isConfigured();
     const color = !configured
@@ -631,6 +853,16 @@ extract = function (html, url) {
     return button;
   }
 
+  /** 尝试插入按钮；同一 btih/key 只成功一次 */
+  function tryInsertButton(url, ruleType, insert) {
+    const key = linkDedupeKey(url, ruleType);
+    if (!key || hasButtonForKey(key)) return false;
+    if (!claimKey(key)) return false;
+    const button = createSendButton(url, ruleType, key);
+    insert(button);
+    return true;
+  }
+
   async function handleButtonClick(e, url, ruleType) {
     e.preventDefault();
     e.stopPropagation();
@@ -639,12 +871,9 @@ extract = function (html, url) {
     const originalColor = button.style.backgroundColor;
 
     if (!isConfigured()) {
-      promptConfig();
-      if (!isConfigured()) {
-        showToast("请先配置 Offlineweb URL 与 Token", "error");
-        return;
-      }
-      button.style.backgroundColor = config.buttonColor;
+      openSettingsPanel();
+      showToast("请先在设置面板填写 URL 与 Token", "error");
+      return;
     }
 
     button.innerHTML = "提交中…";
@@ -696,11 +925,6 @@ extract = function (html, url) {
     }, 3000);
   }
 
-  function markProcessedDirectLink(href) {
-    if (isMagnetLink(href)) processedMagnetLinks.add(enhanceMagnetLink(href));
-    if (isEdLink(href)) processedEd2kLinks.add(href);
-  }
-
   function detectLinks() {
     const links = document.querySelectorAll("a[href]");
     links.forEach((link) => {
@@ -708,26 +932,41 @@ extract = function (html, url) {
       if (!href) return;
       const check = checkLinkAgainstRules(href);
       if (!check.shouldProcess) return;
-      if (processedLinks.has(href)) return;
-      processedLinks.add(href);
-      markProcessedDirectLink(href);
-      // 已有 ofd / 勿插在链接内部重复
+      const ruleType =
+        check.ruleType === "siteRule" || check.ruleType === "siteScript"
+          ? "customRule"
+          : check.ruleType;
+      const key = linkDedupeKey(href, ruleType);
+      if (hasButtonForKey(key, link)) return;
       if (
-        link.parentNode?.querySelector?.(`.${BTN_CLASS}`) ||
         link.nextElementSibling?.classList?.contains(BTN_CLASS) ||
         link.querySelector?.(`.${BTN_CLASS}`)
       ) {
+        claimKey(key);
         return;
       }
-      const button = createSendButton(
-        href,
-        check.ruleType === "siteRule" || check.ruleType === "siteScript"
-          ? "customRule"
-          : check.ruleType
-      );
-      link.parentNode.insertBefore(button, link.nextSibling);
+      tryInsertButton(href, ruleType, (button) => {
+        link.parentNode.insertBefore(button, link.nextSibling);
+      });
     });
   }
+
+  const TEXT_HOSTS = new Set([
+    "SPAN",
+    "DIV",
+    "P",
+    "LI",
+    "TD",
+    "DD",
+    "DT",
+    "H1",
+    "H2",
+    "H3",
+    "H4",
+    "H5",
+    "H6",
+    "LABEL",
+  ]);
 
   function scanTextNodes(node) {
     if (processedNodes.has(node)) return;
@@ -747,84 +986,28 @@ extract = function (html, url) {
       const parentNode = node.parentNode;
       if (!parentNode || !text) return;
 
-      // 已在 <a href=magnet|ed2k> 内：由 detectLinks 插按钮，避免双按钮
+      // 已在 <a href=magnet|ed2k> 内：由 detectLinks 负责
       if (
         parentNode.nodeName === "A" &&
         (isMagnetLink(parentNode.href) || isEdLink(parentNode.href))
       ) {
         return;
       }
+      if (!TEXT_HOSTS.has(parentNode.nodeName)) return;
 
       const magnetMatches = extractMagnetLinks(text);
       if (magnetMatches.length > 0) {
-        const parentHasButton =
-          Array.from(parentNode.children || []).some((child) =>
-            child.classList?.contains(BTN_CLASS)
-          ) ||
-          parentNode.nextElementSibling?.classList?.contains(BTN_CLASS);
-        if (!parentHasButton) {
-          const magnetLink = enhanceMagnetLink(magnetMatches[0]);
-          if (!processedMagnetLinks.has(magnetLink)) {
-            processedMagnetLinks.add(magnetLink);
-            const button = createSendButton(magnetLink, "magnet");
-            if (
-              [
-                "SPAN",
-                "DIV",
-                "P",
-                "LI",
-                "TD",
-                "DD",
-                "DT",
-                "H1",
-                "H2",
-                "H3",
-                "H4",
-                "H5",
-                "H6",
-                "LABEL",
-              ].includes(parentNode.nodeName)
-            ) {
-              parentNode.appendChild(button);
-            }
-          }
-        }
+        const magnetLink = enhanceMagnetLink(magnetMatches[0]);
+        tryInsertButton(magnetLink, "magnet", (button) => {
+          parentNode.appendChild(button);
+        });
       }
 
       const ed2kMatches = extractEd2kLinks(text);
       if (ed2kMatches.length > 0) {
-        const parentHasButton =
-          Array.from(parentNode.children || []).some((child) =>
-            child.classList?.contains(BTN_CLASS)
-          ) ||
-          parentNode.nextElementSibling?.classList?.contains(BTN_CLASS);
-        if (!parentHasButton) {
-          const ed2kLink = ed2kMatches[0];
-          if (!processedEd2kLinks.has(ed2kLink)) {
-            processedEd2kLinks.add(ed2kLink);
-            const button = createSendButton(ed2kLink, "ed2k");
-            if (
-              [
-                "SPAN",
-                "DIV",
-                "P",
-                "LI",
-                "TD",
-                "DD",
-                "DT",
-                "H1",
-                "H2",
-                "H3",
-                "H4",
-                "H5",
-                "H6",
-                "LABEL",
-              ].includes(parentNode.nodeName)
-            ) {
-              parentNode.appendChild(button);
-            }
-          }
-        }
+        tryInsertButton(ed2kMatches[0], "ed2k", (button) => {
+          parentNode.appendChild(button);
+        });
       }
     } else if (node.nodeType === Node.ELEMENT_NODE) {
       for (const attr of node.attributes || []) {
@@ -832,11 +1015,9 @@ extract = function (html, url) {
           const matches = extractMagnetLinks(attr.value);
           if (matches.length > 0) {
             const magnetLink = enhanceMagnetLink(matches[0]);
-            if (processedMagnetLinks.has(magnetLink)) continue;
-            processedMagnetLinks.add(magnetLink);
-            if (!node.querySelector(`.${BTN_CLASS}`)) {
-              node.appendChild(createSendButton(magnetLink, "magnet"));
-            }
+            tryInsertButton(magnetLink, "magnet", (button) => {
+              node.appendChild(button);
+            });
           }
         }
       }
@@ -846,9 +1027,25 @@ extract = function (html, url) {
     }
   }
 
+  /** 若仍出现重复 ofd（双脚本竞态），只留第一个 */
+  function dedupeDomButtons() {
+    const seen = new Set();
+    document.querySelectorAll(`.${BTN_CLASS}[${BTN_KEY_ATTR}]`).forEach((btn) => {
+      const k = btn.getAttribute(BTN_KEY_ATTR);
+      if (!k) return;
+      if (seen.has(k)) {
+        btn.remove();
+        return;
+      }
+      seen.add(k);
+      processedKeys.add(k);
+    });
+  }
+
   function detectAll() {
     detectLinks();
     if (document.body) scanTextNodes(document.body);
+    dedupeDomButtons();
   }
 
   function scheduleScan() {
@@ -877,13 +1074,28 @@ extract = function (html, url) {
 
     try {
       const observer = new MutationObserver((mutations) => {
-        const shouldScan = mutations.some(
-          (m) =>
-            m.addedNodes.length > 0 ||
-            (m.type === "attributes" &&
-              (m.attributeName?.startsWith("data-") ||
-                m.attributeName === "href"))
-        );
+        const shouldScan = mutations.some((m) => {
+          if (
+            m.type === "attributes" &&
+            (m.attributeName?.startsWith("data-") ||
+              m.attributeName === "href")
+          ) {
+            return true;
+          }
+          for (const n of m.addedNodes) {
+            if (n.nodeType !== 1 && n.nodeType !== 3) continue;
+            // 忽略我们自己插入的 ofd 按钮，避免触发二次扫描竞态
+            if (
+              n.nodeType === 1 &&
+              (n.classList?.contains(BTN_CLASS) ||
+                n.querySelector?.(`.${BTN_CLASS}`))
+            ) {
+              continue;
+            }
+            return true;
+          }
+          return false;
+        });
         if (shouldScan) scheduleScan();
       });
       observer.observe(document.documentElement || document.body, {
@@ -898,7 +1110,7 @@ extract = function (html, url) {
 
     if (!isConfigured()) {
       console.info(
-        "[Offlineweb] 尚未配置。油猴菜单 →「配置 Offlineweb（URL + Token）」"
+        "[Offlineweb] 尚未配置。油猴菜单 →「Offlineweb 设置」"
       );
     }
   }
