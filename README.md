@@ -105,40 +105,29 @@ database_id = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 
 ### 第二步：配置个人部署文件 `wrangler.local.jsonc`
 
-复制模板文件 `wrangler.local.jsonc.example` 为 `wrangler.local.jsonc`，将你的真实 `database_id` 与绑定路由（例如 `offline.example.com`）填入其中：
+复制完整模板（含 `main` / `assets` / `vars`，否则无法部署）：
 
-```jsonc
-{
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "offlineweb",
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "offlineweb-db",
-      "database_id": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-    }
-  ],
-  "routes": [
-    {
-      "pattern": "offline.example.com",
-      "custom_domain": true
-    }
-  ]
-}
+```bash
+cp wrangler.local.jsonc.example wrangler.local.jsonc
 ```
 
-> **提示**：`wrangler.local.jsonc` 已在 `.gitignore` 中被忽略，请勿将包含真实域名与 UUID 的文件提交至公开代码仓库。
+编辑 `wrangler.local.jsonc`，至少填入：
+
+- `d1_databases[0].database_id`：上一步创建 D1 得到的 UUID  
+- `vars.ORIGIN` 与 `routes[0].pattern`：你的访问域名（例如 `https://offline.example.com` / `offline.example.com`）
+
+> **提示**：`wrangler.local.jsonc` 已在 `.gitignore` 中；含真实域名与 UUID，不要提交。
 
 ### 第三步：配置生产 Secrets
 
-通过 Wrangler 向 Cloudflare 安全存储注入敏感密钥：
+通过 Wrangler 向该 Worker 注入敏感密钥（建议带上本地配置，确保落到正确 Worker）：
 
 ```bash
 # 凭据 AES-GCM 静态加密主密钥（建议为 32 字节高强度随机字符串）
-npx wrangler secret put TOKEN_ENC_KEY
+npx wrangler secret put TOKEN_ENC_KEY --config wrangler.local.jsonc
 
 # 可选/预留：当前会话为 D1 不透明 ID，不依赖 SESSION_SECRET；若日后改为签名 cookie 再配置
-# npx wrangler secret put SESSION_SECRET
+# npx wrangler secret put SESSION_SECRET --config wrangler.local.jsonc
 ```
 
 ### 第四步：执行 D1 数据库迁移
