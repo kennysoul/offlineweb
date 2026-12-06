@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ofd
 // @namespace    https://github.com/example/offlineweb
-// @version      1.0.8
+// @version      1.0.9
 // @description  自定义服务专用脚本
 // @author       offlineweb
 // @license      MIT
@@ -20,6 +20,7 @@
  * 链接识别 / 页内扫描逻辑参考 115 Plus evo（link-handler + detect-rules + site-scripts）。
  * 提交目标改为 Offlineweb：POST /api/v1/tasks 或 /api/v1/tasks/torrent。
  * 用户只需配置：服务 URL + API Token。
+ * 默认劫持 magnet/ed2k 点击直接提交（可在设置关闭）。
  */
 (function () {
   "use strict";
@@ -30,6 +31,8 @@
 
   const STORAGE_ORIGIN = "offlineweb_origin";
   const STORAGE_TOKEN = "offlineweb_token";
+  /** 默认 true：点击 magnet/ed2k 直接提交离线 */
+  const STORAGE_HIJACK = "offlineweb_hijack_magnet";
   const BTN_CLASS = "send-to-offlineweb-button";
   const BTN_KEY_ATTR = "data-ow-key";
 
@@ -158,6 +161,12 @@ extract = function (html, url) {
     return Boolean(getOrigin() && getToken());
   }
 
+  function isHijackEnabled() {
+    // 未写过配置时默认开启（面向手机）
+    const v = GM_getValue(STORAGE_HIJACK, true);
+    return v !== false && v !== 0 && v !== "0" && v !== "false";
+  }
+
   const SETTINGS_HOST_ID = "offlineweb-ofd-settings-host";
 
   function closeSettingsPanel() {
@@ -240,6 +249,13 @@ extract = function (html, url) {
           border: none; background: #f1f5f9; color: #475569; border-radius: 6px;
           font-size: 12px; padding: 4px 8px; cursor: pointer;
         }
+        .check {
+          display: flex; align-items: flex-start; gap: 10px;
+          font-size: 13px; color: #334155; font-weight: 500; cursor: pointer;
+        }
+        .check input { width: 18px; height: 18px; margin-top: 1px; flex-shrink: 0; }
+        .check span { line-height: 1.35; }
+        .check small { display: block; font-weight: 400; color: #64748b; margin-top: 2px; }
       </style>
       <div class="backdrop" part="backdrop">
         <div class="panel" role="dialog" aria-modal="true" aria-labelledby="ow-title">
@@ -260,6 +276,10 @@ extract = function (html, url) {
                 <button type="button" class="toggle" data-toggle>显示</button>
               </div>
             </label>
+            <label class="check">
+              <input name="hijack" type="checkbox" />
+              <span>点击磁力 / ed2k 直接提交<small>默认开启（适合手机）；关闭后仅用 ofd 按钮</small></span>
+            </label>
             <div class="status" data-status></div>
             <div class="row">
               <button type="button" class="action danger" data-clear>清除</button>
@@ -274,11 +294,13 @@ extract = function (html, url) {
     const form = shadow.querySelector("form");
     const originInput = shadow.querySelector('input[name="origin"]');
     const tokenInput = shadow.querySelector('input[name="token"]');
+    const hijackInput = shadow.querySelector('input[name="hijack"]');
     const statusEl = shadow.querySelector("[data-status]");
     const toggleBtn = shadow.querySelector("[data-toggle]");
 
     originInput.value = getOrigin() || "https://offline.example.com";
     tokenInput.value = getToken();
+    hijackInput.checked = isHijackEnabled();
 
     function setStatus(text, kind) {
       statusEl.textContent = text;
@@ -342,6 +364,7 @@ extract = function (html, url) {
       }
       GM_setValue(STORAGE_ORIGIN, origin);
       GM_setValue(STORAGE_TOKEN, token);
+      GM_setValue(STORAGE_HIJACK, Boolean(hijackInput.checked));
       removeSettingsFab();
       setStatus("已保存", "ok");
       showToast("已保存 Offlineweb 配置", "success");
@@ -789,6 +812,79 @@ extract = function (html, url) {
     return mapApiResult(status, body);
   }
 
+  /** 正在劫持提交的链接，防连点重复打 API */
+  const hijackInFlight = new Set();
+
+  function installMagnetHijack() {
+    if (window.__OFFLINEWEB_OFD_HIJACK__) return;
+    window.__OFFLINEWEB_OFD_HIJACK__ = true;
+
+    document.addEventListener(
+      "click",
+      (e) => {
+        if (!isHijackEnabled()) return;
+        // 只处理主按键；忽略 ofd 按钮自身
+        if (e.button != null && e.button !== 0) return;
+        const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+        if (
+          path.some(
+            (n) =>
+              n &&
+              n.nodeType === 1 &&
+              n.classList &&
+              n.classList.contains(BTN_CLASS)
+          )
+        ) {
+          return;
+        }
+        const t = e.target;
+        if (!(t instanceof Element) && !(t && t.parentElement)) return;
+        const el = t instanceof Element ? t : t.parentElement;
+        const a = el.closest?.("a[href]");
+        if (!a || a.classList?.contains(BTN_CLASS)) return;
+
+        const href = String(a.href || "");
+        if (!isMagnetLink(href) && !isEdLink(href)) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === "function") {
+          e.stopImmediatePropagation();
+        }
+
+        if (!isConfigured()) {
+          openSettingsPanel();
+          showToast("请先填写 URL 与 Token", "error");
+          return;
+        }
+
+        const key = linkDedupeKey(href, isEdLink(href) ? "ed2k" : "magnet");
+        if (key && hijackInFlight.has(key)) {
+          showToast("正在提交…", "default");
+          return;
+        }
+        if (key) hijackInFlight.add(key);
+
+        showToast("正在提交到 Offlineweb…", "default");
+        void sendDirectLink(href)
+          .then((result) => {
+            if (result.success) {
+              showToast(result.message || "已提交", "success");
+            } else {
+              showToast(result.message || "提交失败", "error");
+            }
+          })
+          .catch((err) => {
+            showToast("提交出错: " + (err?.message || String(err)), "error");
+          })
+          .finally(() => {
+            if (key) hijackInFlight.delete(key);
+          });
+      },
+      true
+    );
+  }
+
   async function processTorrentUrl(torrentUrl) {
     const buf = await fetchAsArrayBuffer(torrentUrl);
     if (!looksLikeTorrent(buf)) {
@@ -1164,6 +1260,7 @@ extract = function (html, url) {
     }
 
     scheduleScan();
+    installMagnetHijack();
 
     try {
       const observer = new MutationObserver((mutations) => {
