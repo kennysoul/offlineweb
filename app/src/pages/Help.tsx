@@ -33,7 +33,7 @@ export default function HelpPage() {
             >
               安装 offlineweb.user.js
             </a>
-            （需 Tampermonkey；菜单「Offlineweb 设置」填写 URL + Token）
+            （Tampermonkey / Stay；页内右下角「ofd 设置」填 URL + Token）
           </li>
           <li>
             AI 助手 Skill（脱敏模板）—{" "}

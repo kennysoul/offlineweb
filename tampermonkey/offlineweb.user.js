@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Offlineweb 一键离线
 // @namespace    https://github.com/example/offlineweb
-// @version      1.0.3
+// @version      1.0.4
 // @description  识别网页磁力 / ed2k / 种子 / 站点规则链接，一键提交到 Offlineweb（Bearer Token）
 // @author       offlineweb
 // @match        *://*/*
@@ -361,6 +361,69 @@ extract = function (html, url) {
   }
 
   GM_registerMenuCommand("Offlineweb 设置", openSettingsPanel);
+
+  const FAB_HOST_ID = "offlineweb-ofd-fab-host";
+
+  /** 页内浮动入口：Stay / iOS 往往看不到 GM 菜单，靠这个打开配置 */
+  function ensureSettingsFab() {
+    if (document.getElementById(FAB_HOST_ID)) return;
+
+    const host = document.createElement("div");
+    host.id = FAB_HOST_ID;
+    host.style.cssText =
+      "all:initial;position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:2147483645;";
+    const shadow = host.attachShadow({ mode: "open" });
+    shadow.innerHTML = `
+      <style>
+        :host { all: initial; }
+        button {
+          font-family: system-ui, -apple-system, sans-serif;
+          border: none;
+          border-radius: 999px;
+          padding: 10px 14px;
+          font-size: 13px;
+          font-weight: 700;
+          letter-spacing: 0.02em;
+          color: #fff;
+          background: #0078d7;
+          box-shadow: 0 6px 18px rgba(0,0,0,.28);
+          cursor: pointer;
+          -webkit-tap-highlight-color: transparent;
+        }
+        button.warn {
+          background: #c2410c;
+          animation: pulse 1.6s ease-in-out infinite;
+        }
+        @keyframes pulse {
+          0%, 100% { transform: scale(1); }
+          50% { transform: scale(1.04); }
+        }
+      </style>
+      <button type="button" title="Offlineweb 设置">ofd 设置</button>
+    `;
+    const btn = shadow.querySelector("button");
+    function refresh() {
+      if (isConfigured()) {
+        btn.classList.remove("warn");
+        btn.textContent = "ofd 设置";
+      } else {
+        btn.classList.add("warn");
+        btn.textContent = "ofd 配置";
+      }
+    }
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openSettingsPanel();
+    });
+    refresh();
+    // 保存配置后刷新外观
+    const mo = new MutationObserver(() => {
+      if (!document.getElementById(SETTINGS_HOST_ID)) refresh();
+    });
+    mo.observe(document.documentElement, { childList: true, subtree: true });
+    document.documentElement.appendChild(host);
+  }
 
   function isMagnetLink(url) {
     return typeof url === "string" && url.startsWith("magnet:?xt=urn:btih:");
@@ -1108,10 +1171,17 @@ extract = function (html, url) {
       console.error("[Offlineweb] MutationObserver failed", e);
     }
 
+    ensureSettingsFab();
     if (!isConfigured()) {
       console.info(
-        "[Offlineweb] 尚未配置。油猴菜单 →「Offlineweb 设置」"
+        "[Offlineweb] 尚未配置。点右下角「ofd 配置」，或 Stay/油猴菜单「Offlineweb 设置」"
       );
+      // Stay/iOS 不容易找到菜单：未配置时自动弹出一次设置面板
+      setTimeout(() => {
+        if (!isConfigured() && !document.getElementById(SETTINGS_HOST_ID)) {
+          openSettingsPanel();
+        }
+      }, 600);
     }
   }
 
