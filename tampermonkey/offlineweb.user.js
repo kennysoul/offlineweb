@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ofd
 // @namespace    https://github.com/example/offlineweb
-// @version      1.0.9
+// @version      1.1.0
 // @description  自定义服务专用脚本
 // @author       offlineweb
 // @license      MIT
@@ -812,6 +812,36 @@ extract = function (html, url) {
     return mapApiResult(status, body);
   }
 
+  /** 在用户手势内复制；优先 Clipboard API，失败则 fallback */
+  async function copyTextToClipboard(text) {
+    const value = String(text || "");
+    if (!value) return false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch {
+      /* fall through */
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      ta.setAttribute("readonly", "");
+      ta.style.cssText =
+        "position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none;";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, value.length);
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
   /** 正在劫持提交的链接，防连点重复打 API */
   const hijackInFlight = new Set();
 
@@ -852,9 +882,17 @@ extract = function (html, url) {
           e.stopImmediatePropagation();
         }
 
+        // 先复制（仍在点击手势内，iOS 更稳），再提交离线
+        const copiedPromise = copyTextToClipboard(href);
+
         if (!isConfigured()) {
-          openSettingsPanel();
-          showToast("请先填写 URL 与 Token", "error");
+          void copiedPromise.then((copied) => {
+            openSettingsPanel();
+            showToast(
+              copied ? "链接已复制，请先填写 URL 与 Token" : "请先填写 URL 与 Token",
+              "error"
+            );
+          });
           return;
         }
 
@@ -866,12 +904,22 @@ extract = function (html, url) {
         if (key) hijackInFlight.add(key);
 
         showToast("正在提交到 Offlineweb…", "default");
-        void sendDirectLink(href)
-          .then((result) => {
+        void Promise.all([sendDirectLink(href), copiedPromise])
+          .then(([result, copied]) => {
             if (result.success) {
-              showToast(result.message || "已提交", "success");
+              showToast(
+                copied
+                  ? (result.message || "已提交") + " · 链接已复制"
+                  : result.message || "已提交",
+                "success"
+              );
             } else {
-              showToast(result.message || "提交失败", "error");
+              showToast(
+                copied
+                  ? (result.message || "提交失败") + " · 链接已复制"
+                  : result.message || "提交失败",
+                "error"
+              );
             }
           })
           .catch((err) => {
