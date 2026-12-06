@@ -13,7 +13,7 @@
 - **双层权限与目录隔离模型**：
   - **管理端**：支持初始化向导、密码、Passkey（WebAuthn）与可选标准 OIDC 身份源。管理网盘 Cookie 状态、系统安全策略、API 用户及目录绑定。
   - **API 端**：普通用户或第三方工具（如 Tampermonkey 脚本、下载器自动化插件）仅通过 HTTP Bearer Token 提交任务；CID（`path_id`）由管理员绑定，可选相对子目录 `path` / `savepath`（如 `CID/My Folder`）。
-- **多登录方式**：支持生物识别 Passkey 免密登录；支持任意兼容 OpenID Connect Discovery 的 IdP（须在本站完成身份绑定）；Setup / 改密要求 ≥8 位且含大小写、数字、特殊字符；可用 Wrangler 脚本重置管理员密码；在配置好至少一种备用登录方式后，支持彻底停用密码登录。生产环境建议在 Cloudflare 侧为登录相关路径配置 Rate Limiting（本应用未内置防爆破限流）。
+- **多登录方式**：支持生物识别 Passkey 免密登录；支持任意兼容 OpenID Connect Discovery 的 IdP（须在本站完成身份绑定）；Setup / 改密要求 ≥8 位且含大小写、数字、特殊字符；可用 Wrangler 脚本重置管理员密码；在配置好至少一种备用登录方式后，支持彻底停用密码登录。登录防爆破由应用内 D1 计数实现（按 IP / 账号固定窗口限流），不依赖 Cloudflare 专有限流。
 
 ---
 
@@ -202,7 +202,7 @@ offlineweb 支持任意兼容 [OpenID Connect Discovery](https://openid.net/spec
 - 在用户列表里点账号的 Web / 密码相关控件；须已绑定 **至少一种** 非密码方式（Passkey 或 OIDC）后才能关闭密码登录。
 - 关闭后，登录页隐藏密码框并拒绝密码登录。
 - **防锁死**：未绑定 Passkey / OIDC 时无法关密码登录。
-- Setup / 改密要求密码 ≥8 位且含大小写、数字、特殊字符；也可用 `npm run reset-admin-password` 重置。应用本身不做登录防爆破限流；公网暴露时请在 Cloudflare 为 `/admin/api/login/*` 等路径配置 Rate Limiting。
+- Setup / 改密要求密码 ≥8 位且含大小写、数字、特殊字符；也可用 `npm run reset-admin-password` 重置。登录防爆破由应用内 D1 计数实现（IP 与账号固定窗口），不依赖 Cloudflare 专有限流；超限返回 429。
 
 ---
 

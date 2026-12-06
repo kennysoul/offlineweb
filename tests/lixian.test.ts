@@ -16,7 +16,12 @@ import {
   verify115Cookies,
 } from "../src/services/lixian";
 import { pollAndMaybeSave } from "../src/services/qr-login";
-import { ensureSchema, testEnv, getCookieFromResponse } from "./helpers";
+import {
+  ensureSchema,
+  clearLoginRateLimits,
+  testEnv,
+  getCookieFromResponse,
+} from "./helpers";
 
 declare module "cloudflare:test" {
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -425,8 +430,9 @@ describe("admin cookie routes", () => {
     await ensureSchema(env.DB);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     globalThis.fetch = originalFetch;
+    await clearLoginRateLimits(env.DB);
   });
 
   it("PUT /admin/api/cookies requires admin and stores encrypted paste", async () => {

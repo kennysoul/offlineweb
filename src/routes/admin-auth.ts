@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { setCookie, getCookie, deleteCookie } from "hono/cookie";
 import type { Env } from "../env";
 import { hashPassword, verifyPassword } from "../lib/crypto";
+import { enforceLoginRateLimit } from "../lib/login-rate-limit";
 import { validatePassword } from "../lib/password";
 import { setSetting } from "../lib/settings";
 import {
@@ -55,6 +56,9 @@ adminAuth.post("/admin/api/login/password", async (c) => {
   if (!username || !password) {
     return c.json({ error: "username_and_password_required" }, 400);
   }
+
+  const limited = await enforceLoginRateLimit(c, { username });
+  if (limited) return limited;
 
   // Prefer admin match, then web-enabled API user (same login page).
   const admin = await c.env.DB.prepare(
@@ -309,6 +313,9 @@ adminAuth.delete("/admin/api/security/oidc/bind", requireAdmin, async (c) => {
 });
 
 adminAuth.get("/admin/api/login/oidc/start", async (c) => {
+  const limited = await enforceLoginRateLimit(c, { ipOnly: true });
+  if (limited) return limited;
+
   const result = await beginOidcLogin(c.env);
   if (!result.ok) {
     return c.json({ error: result.error }, 400);

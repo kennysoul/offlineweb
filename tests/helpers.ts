@@ -92,7 +92,20 @@ export async function ensureSchema(db: D1Database): Promise<void> {
         created_at INTEGER NOT NULL DEFAULT (unixepoch())
       )
     `),
+    db.prepare(`
+      CREATE TABLE IF NOT EXISTS login_rate_limits (
+        bucket_key TEXT PRIMARY KEY,
+        window_start INTEGER NOT NULL,
+        count INTEGER NOT NULL
+      )
+    `),
   ]);
+  await clearLoginRateLimits(db);
+}
+
+/** Reset app-level login rate-limit buckets (tests share one D1). */
+export async function clearLoginRateLimits(db: D1Database): Promise<void> {
+  await db.prepare("DELETE FROM login_rate_limits").run();
 }
 
 /** Env with test secrets when wrangler has none loaded. */

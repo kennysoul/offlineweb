@@ -4,7 +4,12 @@ import type { Env } from "../src/env";
 import app from "../src/index";
 import { save115Cookies, clear115Cookies } from "../src/lib/cookies-115";
 import { createUserSession } from "../src/lib/session";
-import { ensureSchema, testEnv, getCookieFromResponse } from "./helpers";
+import {
+  ensureSchema,
+  clearLoginRateLimits,
+  testEnv,
+  getCookieFromResponse,
+} from "./helpers";
 
 declare module "cloudflare:test" {
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -124,8 +129,9 @@ describe("admin task APIs", () => {
     await ensureSchema(env.DB);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     globalThis.fetch = originalFetch;
+    await clearLoginRateLimits(env.DB);
   });
 
   it("requires admin session on all task routes", async () => {

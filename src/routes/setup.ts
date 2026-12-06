@@ -1,12 +1,16 @@
 import { Hono } from "hono";
 import type { Env } from "../env";
 import { hashPassword } from "../lib/crypto";
+import { enforceLoginRateLimit } from "../lib/login-rate-limit";
 import { validatePassword } from "../lib/password";
 import { getSystemState } from "../lib/system-state";
 
 const setup = new Hono<{ Bindings: Env }>();
 
 setup.post("/api/setup", async (c) => {
+  const limited = await enforceLoginRateLimit(c, { ipOnly: true });
+  if (limited) return limited;
+
   const state = await getSystemState(c.env.DB);
   if (state.state !== "NEEDS_SETUP") {
     return c.json({ error: "already_setup" }, 400);

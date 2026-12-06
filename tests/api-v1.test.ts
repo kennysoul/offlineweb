@@ -3,7 +3,12 @@ import { env } from "cloudflare:test";
 import type { Env } from "../src/env";
 import app from "../src/index";
 import { save115Cookies, clear115Cookies } from "../src/lib/cookies-115";
-import { ensureSchema, testEnv, getCookieFromResponse } from "./helpers";
+import {
+  ensureSchema,
+  clearLoginRateLimits,
+  testEnv,
+  getCookieFromResponse,
+} from "./helpers";
 
 declare module "cloudflare:test" {
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -110,8 +115,9 @@ describe("API users and /api/v1", () => {
     await ensureSchema(env.DB);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     globalThis.fetch = originalFetch;
+    await clearLoginRateLimits(env.DB);
   });
 
   it("admin CRUD: create, list, patch, token generate/reveal, disable", async () => {

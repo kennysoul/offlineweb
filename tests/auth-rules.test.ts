@@ -1,14 +1,16 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach } from "vitest";
 import { env } from "cloudflare:test";
 import type { Env } from "../src/env";
 import app from "../src/index";
 import { setEphemeralSetting, setSetting } from "../src/lib/settings";
 import {
   ensureSchema,
+  clearLoginRateLimits,
   testEnv,
   getCookieFromResponse,
   fakeIdToken,
 } from "./helpers";
+import { LOGIN_ACCOUNT_LIMIT } from "../src/lib/login-rate-limit";
 
 declare module "cloudflare:test" {
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -46,6 +48,10 @@ async function loginPassword(e: Env, username: string, password: string) {
 describe("auth rules: setup, password login, session", () => {
   beforeAll(async () => {
     await ensureSchema(env.DB);
+  });
+
+  beforeEach(async () => {
+    await clearLoginRateLimits(env.DB);
   });
 
   it("GET /api/system/state is NEEDS_SETUP before any admin exists", async () => {
@@ -343,6 +349,10 @@ describe("auth rules: Passkey guards", () => {
     await ensureSchema(env.DB);
   });
 
+  beforeEach(async () => {
+    await clearLoginRateLimits(env.DB);
+  });
+
   it("after Passkey registered, password login can be disabled", async () => {
     const e = testEnv();
     await setupAdmin(e, "admin", "Admin-Pass1!");
@@ -450,6 +460,10 @@ describe("auth rules: Passkey guards", () => {
 describe("auth rules: OIDC", () => {
   beforeAll(async () => {
     await ensureSchema(env.DB);
+  });
+
+  beforeEach(async () => {
+    await clearLoginRateLimits(env.DB);
   });
 
   async function sessionCookie(e: Env): Promise<string> {
@@ -951,5 +965,33 @@ describe("auth rules: OIDC", () => {
     };
     expect(state.oidcConfigured).toBe(false);
     expect(state.oidcClientConfigured).toBe(false);
+  });
+});
+
+describe("login rate limit (D1)", () => {
+  beforeAll(async () => {
+    await ensureSchema(env.DB);
+  });
+
+  beforeEach(async () => {
+    await clearLoginRateLimits(env.DB);
+  });
+
+  it("password login returns 429 after account window is exceeded", async () => {
+    const e = testEnv();
+    await setupAdmin(e, "ratelimit-admin", "Admin-Pass1!");
+    await clearLoginRateLimits(env.DB);
+
+    for (let i = 0; i < LOGIN_ACCOUNT_LIMIT; i++) {
+      const res = await loginPassword(e, "ratelimit-admin", "wrong-password");
+      expect(res.status).toBe(401);
+    }
+
+    const limited = await loginPassword(e, "ratelimit-admin", "wrong-password");
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as { error: string }).error).toBe(
+      "rate_limited"
+    );
+    expect(limited.headers.get("Retry-After")).toBeTruthy();
   });
 });

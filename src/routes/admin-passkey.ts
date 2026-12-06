@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Env } from "../env";
+import { enforceLoginRateLimit } from "../lib/login-rate-limit";
 import {
   createAuthenticationOptions,
   createRegistrationOptions,
@@ -90,6 +91,9 @@ adminPasskey.post(
 );
 
 adminPasskey.post("/admin/api/login/passkey/options", async (c) => {
+  const limited = await enforceLoginRateLimit(c, { ipOnly: true });
+  if (limited) return limited;
+
   const result = await createAuthenticationOptions(c.env, c.req.url);
   if ("error" in result) {
     return c.json({ error: result.error }, 400);
@@ -104,6 +108,9 @@ adminPasskey.post("/admin/api/login/passkey/options", async (c) => {
 });
 
 adminPasskey.post("/admin/api/login/passkey/verify", async (c) => {
+  const limited = await enforceLoginRateLimit(c, { ipOnly: true });
+  if (limited) return limited;
+
   let body: AuthenticationResponseJSON;
   try {
     body = await c.req.json();

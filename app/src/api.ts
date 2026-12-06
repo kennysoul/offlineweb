@@ -107,6 +107,9 @@ export function errMsg(e: unknown): string {
     if (code === "password_login_disabled") {
       return "密码登录已关闭";
     }
+    if (code === "rate_limited") {
+      return "尝试过于频繁，请约 1 分钟后再试";
+    }
     if (code === "cannot_remove_last_login_method") {
       return "不能移除最后一种登录方式";
     }
