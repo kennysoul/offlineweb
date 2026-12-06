@@ -14,7 +14,6 @@
   - **管理端**：支持初始化向导、密码、Passkey（WebAuthn）与可选标准 OIDC 身份源。管理网盘 Cookie 状态、系统安全策略、API 用户及目录绑定。
   - **API 端**：普通用户或第三方工具（如 Tampermonkey 脚本、下载器自动化插件）仅通过 HTTP Bearer Token 提交任务；CID（`path_id`）由管理员绑定，可选相对子目录 `path` / `savepath`（如 `CID/My Folder`）。
 - **多登录方式**：支持生物识别 Passkey 免密登录；支持任意兼容 OpenID Connect Discovery 的 IdP（须在本站完成身份绑定）；Setup / 改密要求 ≥8 位且含大小写、数字、特殊字符；可用 Wrangler 脚本重置管理员密码；在配置好至少一种备用登录方式后，支持彻底停用密码登录。生产环境建议在 Cloudflare 侧为登录相关路径配置 Rate Limiting（本应用未内置防爆破限流）。
-- **公开仓库零泄露**：预置配置文件仅包含占位域名（`offline.example.com` / `auth.example.com`）与零 UUID，所有敏感配置与密钥均通过本地环境变量文件或 Workers Secrets 注入。
 
 ---
 
@@ -309,12 +308,3 @@ curl -X POST "https://offline.example.com/api/v1/tasks/torrent" \
 - **管理界面**：网页端流量由 offlineweb 内置的独立 Setup / 密码 / Passkey / OIDC 体系鉴权，无需在前置网关层做双重认证重定向。
 
 参考配置文件模板：[`docs/caddy-api-bypass.example.caddy`](docs/caddy-api-bypass.example.caddy)
-
----
-
-## 安全与隐私声明
-
-为了保护个人数据与凭据安全，本仓库严格遵循公开开源安全规范：
-- 代码库及示例配置中绝不包含任何真实个人域名、邮箱、Cloudflare 资源 UUID、网盘真实账号 Cookie 或生产 Token。
-- 所有示例统一使用 RFC 2606 保留域名（`example.com`、`offline.example.com`、`auth.example.com`）。
-- 部署时所有私有配置与密钥请务必妥善保存在 `.dev.vars`、`wrangler.local.jsonc` 或 Cloudflare Secrets 中，切勿提交至公开代码托管平台。
