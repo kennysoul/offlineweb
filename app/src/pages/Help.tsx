@@ -24,7 +24,17 @@ export default function HelpPage() {
           Token 的完整版，请到「设置」下载。
         </p>
         <ul className="muted">
-          <li>浏览器脚本 / 安装链接 — 待上架</li>
+          <li>
+            浏览器油猴脚本 —{" "}
+            <a
+              href="https://greasyfork.org/scripts/609311-ofd"
+              target="_blank"
+              rel="noreferrer"
+            >
+              安装 offlineweb.user.js
+            </a>
+            （需 Tampermonkey；菜单里填 Offlineweb URL + API Token）
+          </li>
           <li>
             AI 助手 Skill（脱敏模板）—{" "}
             <button
