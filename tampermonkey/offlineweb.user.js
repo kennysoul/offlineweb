@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ofd
 // @namespace    https://github.com/example/offlineweb
-// @version      1.1.1
+// @version      1.1.2
 // @description  自定义服务专用脚本
 // @author       offlineweb
 // @license      MIT
@@ -703,63 +703,105 @@ extract = function (html, url) {
   }
 
   /**
-   * GM_xmlhttpRequest often mangles FormData (missing/broken boundary) →
-   * Workers returns invalid_multipart. Build multipart bytes ourselves.
+   * Stay/iOS GM_xmlhttpRequest often cannot send real multipart (still
+   * invalid_multipart). Convert torrent → magnet locally, then use JSON
+   * POST /api/v1/tasks (same as magnet links).
    */
-  function buildTorrentMultipart(bytes, filename) {
-    const boundary = `----ofd${Date.now().toString(16)}${Math.random()
-      .toString(16)
-      .slice(2)}`;
-    const safeName = String(filename || "download.torrent").replace(
-      /["\r\n]/g,
-      "_"
+  function torrentInfoHashHex(buf) {
+    const u8 =
+      buf instanceof Uint8Array
+        ? buf
+        : buf instanceof ArrayBuffer
+          ? new Uint8Array(buf)
+          : new Uint8Array(buf || []);
+    if (!u8.length || u8[0] !== 0x64) throw new Error("invalid_torrent");
+
+    let i = 1; // skip root 'd'
+
+    function readBytes() {
+      const start = i;
+      while (i < u8.length && u8[i] !== 0x3a) i++;
+      if (i >= u8.length) throw new Error("invalid_torrent");
+      const len = Number(new TextDecoder().decode(u8.subarray(start, i)));
+      if (!Number.isInteger(len) || len < 0) throw new Error("invalid_torrent");
+      i++; // ':'
+      const end = i + len;
+      if (end > u8.length) throw new Error("invalid_torrent");
+      const bytes = u8.subarray(i, end);
+      i = end;
+      return bytes;
+    }
+
+    function skipValue() {
+      if (i >= u8.length) throw new Error("invalid_torrent");
+      const c = u8[i];
+      if (c === 0x69) {
+        i++;
+        while (i < u8.length && u8[i] !== 0x65) i++;
+        if (i >= u8.length) throw new Error("invalid_torrent");
+        i++;
+        return;
+      }
+      if (c === 0x6c || c === 0x64) {
+        i++;
+        while (i < u8.length && u8[i] !== 0x65) {
+          if (c === 0x64) readBytes();
+          skipValue();
+        }
+        if (i >= u8.length) throw new Error("invalid_torrent");
+        i++;
+        return;
+      }
+      if (c >= 0x30 && c <= 0x39) {
+        readBytes();
+        return;
+      }
+      throw new Error("invalid_torrent");
+    }
+
+    let infoStart = -1;
+    let infoEnd = -1;
+    while (i < u8.length && u8[i] !== 0x65) {
+      const key = new TextDecoder().decode(readBytes());
+      const start = i;
+      skipValue();
+      if (key === "info") {
+        infoStart = start;
+        infoEnd = i;
+      }
+    }
+    if (infoStart < 0 || u8[infoStart] !== 0x64) {
+      throw new Error("invalid_torrent");
+    }
+    return crypto.subtle.digest("SHA-1", u8.subarray(infoStart, infoEnd)).then(
+      (digest) =>
+        Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("")
     );
-    const fileBytes =
-      bytes instanceof Uint8Array
-        ? bytes
-        : bytes instanceof ArrayBuffer
-          ? new Uint8Array(bytes)
-          : new Uint8Array(bytes || []);
-    const enc = new TextEncoder();
-    const head = enc.encode(
-      `--${boundary}\r\n` +
-        `Content-Disposition: form-data; name="file"; filename="${safeName}"\r\n` +
-        `Content-Type: application/x-bittorrent\r\n\r\n`
-    );
-    const tail = enc.encode(`\r\n--${boundary}--\r\n`);
-    const body = new Uint8Array(head.length + fileBytes.length + tail.length);
-    body.set(head, 0);
-    body.set(fileBytes, head.length);
-    body.set(tail, head.length + fileBytes.length);
-    return {
-      body,
-      contentType: `multipart/form-data; boundary=${boundary}`,
-    };
   }
 
-  async function postTorrentBytes(bytes, filename) {
-    const origin = getOrigin();
-    const token = getToken();
-    const { body, contentType } = buildTorrentMultipart(bytes, filename);
-    const res = await gmRequest({
-      method: "POST",
-      url: `${origin}/api/v1/tasks/torrent`,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": contentType,
-      },
-      // slice so we don't send unused ArrayBuffer capacity behind the view
-      data: body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
-      binary: true,
-      timeout: 90000,
-    });
-    let parsed = {};
+  async function torrentToMagnet(bytes) {
+    const hex = await torrentInfoHashHex(bytes);
+    return `magnet:?xt=urn:btih:${hex}`;
+  }
+
+  async function postTorrentBytes(bytes, _filename) {
+    // Prefer JSON magnet path — reliable on Stay/iPhone (no multipart).
     try {
-      parsed = JSON.parse(res.responseText || "{}");
-    } catch {
-      parsed = {};
+      const magnet = await torrentToMagnet(bytes);
+      return await postTaskUrl(magnet);
+    } catch (err) {
+      return {
+        status: 400,
+        body: {
+          error:
+            err && err.message === "invalid_torrent"
+              ? "invalid_torrent"
+              : "torrent_convert_failed",
+        },
+      };
     }
-    return { status: res.status, body: parsed };
   }
 
   function looksLikeTorrent(buffer) {
