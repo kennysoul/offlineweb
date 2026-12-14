@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ofd
 // @namespace    https://github.com/example/offlineweb
-// @version      1.1.0
+// @version      1.1.1
 // @description  自定义服务专用脚本
 // @author       offlineweb
 // @license      MIT
@@ -702,31 +702,64 @@ extract = function (html, url) {
     return { status: res.status, body };
   }
 
+  /**
+   * GM_xmlhttpRequest often mangles FormData (missing/broken boundary) →
+   * Workers returns invalid_multipart. Build multipart bytes ourselves.
+   */
+  function buildTorrentMultipart(bytes, filename) {
+    const boundary = `----ofd${Date.now().toString(16)}${Math.random()
+      .toString(16)
+      .slice(2)}`;
+    const safeName = String(filename || "download.torrent").replace(
+      /["\r\n]/g,
+      "_"
+    );
+    const fileBytes =
+      bytes instanceof Uint8Array
+        ? bytes
+        : bytes instanceof ArrayBuffer
+          ? new Uint8Array(bytes)
+          : new Uint8Array(bytes || []);
+    const enc = new TextEncoder();
+    const head = enc.encode(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="file"; filename="${safeName}"\r\n` +
+        `Content-Type: application/x-bittorrent\r\n\r\n`
+    );
+    const tail = enc.encode(`\r\n--${boundary}--\r\n`);
+    const body = new Uint8Array(head.length + fileBytes.length + tail.length);
+    body.set(head, 0);
+    body.set(fileBytes, head.length);
+    body.set(tail, head.length + fileBytes.length);
+    return {
+      body,
+      contentType: `multipart/form-data; boundary=${boundary}`,
+    };
+  }
+
   async function postTorrentBytes(bytes, filename) {
     const origin = getOrigin();
     const token = getToken();
-    const form = new FormData();
-    form.append(
-      "file",
-      new Blob([bytes], { type: "application/x-bittorrent" }),
-      filename || "download.torrent"
-    );
+    const { body, contentType } = buildTorrentMultipart(bytes, filename);
     const res = await gmRequest({
       method: "POST",
       url: `${origin}/api/v1/tasks/torrent`,
       headers: {
         Authorization: `Bearer ${token}`,
+        "Content-Type": contentType,
       },
-      data: form,
+      // slice so we don't send unused ArrayBuffer capacity behind the view
+      data: body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+      binary: true,
       timeout: 90000,
     });
-    let body = {};
+    let parsed = {};
     try {
-      body = JSON.parse(res.responseText || "{}");
+      parsed = JSON.parse(res.responseText || "{}");
     } catch {
-      body = {};
+      parsed = {};
     }
-    return { status: res.status, body };
+    return { status: res.status, body: parsed };
   }
 
   function looksLikeTorrent(buffer) {
